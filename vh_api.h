@@ -93,7 +93,8 @@ struct ViceHookApi {
     uint32_t (*getGameVersion)() = nullptr;
     uint32_t (*getHookVersion)() = nullptr;
 
-    // Optional newer ViceHook / VISE compat exports
+    // Optional newer ViceHook / VISE compat exports (spawnObject is in 0.3.2 too!)
+    BOOL (*spawnObject)(uint64_t, Vector3, Object*) = nullptr;
     int (*getVehicleParts)(Vehicle, uint32_t*, int) = nullptr;
     BOOL (*addVehiclePart)(Vehicle, uint32_t) = nullptr;
     BOOL (*removeVehiclePart)(Vehicle, uint32_t) = nullptr;
@@ -126,6 +127,7 @@ struct ViceHookApi {
         bind(getGameVersion, "getGameVersion");
         bind(getHookVersion, "getHookVersion");
 
+        bind(spawnObject, "spawnObject");
         bind(getVehicleParts, "getVehicleParts");
         bind(addVehiclePart, "addVehiclePart");
         bind(removeVehiclePart, "removeVehiclePart");
@@ -228,6 +230,18 @@ namespace natives {
     constexpr uint64_t TURN_ENTITY_RADIO_ON               = 0x31B01D2DA84EFE7Bull; // h,b -> b
     constexpr uint64_t SET_ENTITY_RADIO_VOLUME            = 0x3ABE57D595F9AD3Full; // h,f32,b -> b
 
+    // Object attach / detach / delete (verified GTA VI 1.0.2.1)
+    constexpr uint64_t ATTACH_ENTITY_TO_ENTITY            = 0x54F86920946442C7ull; // h,h,i32,v3,v3,b,b,b,b,i32 -> void
+    constexpr uint64_t DETACH_ENTITY                      = 0x4071352C9B321629ull; // h,b,b -> void
+    constexpr uint64_t SET_ENTITY_COLLISION               = 0xF6BAC47309907DF6ull; // h,b,b,b -> void
+    constexpr uint64_t DELETE_OBJECT                      = 0x78DD3D9C6CE6EBD9ull; // buf* -> void
+
+    // Law / Wanted (verified GTA VI 1.0.2.1)
+    constexpr uint64_t SET_POLICE_IGNORE_PLAYER           = 0x3CDC5451252F7504ull; // ped(h),b -> void
+    constexpr uint64_t SET_VEHICLE_IS_STOLEN                = 0x200DA36593CD037Eull; // h,b -> void
+    constexpr uint64_t SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER = 0x12C6863A44A5C057ull; // h,b -> void
+    constexpr uint64_t SET_VEHICLE_INFLUENCES_WANTED_LEVEL  = 0x02AFE25D3E7BD0BFull; // h,b -> void
+
     // Tasks
     constexpr uint64_t TASK_VEHICLE_DRIVE_STRAIGHT_TO_PT  = 0x69A0F5D6F7600D04ull; // h,h,v3,f32,f32,u32,b -> void
     constexpr uint64_t TASK_VEHICLE_DRIVE_WANDER          = 0x62CC82FFB7FEBD6Aull; // h,h,f32,u32,b -> void
@@ -252,6 +266,62 @@ inline uint32_t joaat(const char* s) {
     h ^= (h >> 11);
     h += (h << 15);
     return h;
+}
+
+// Lowercase MurmurHash3-x64-128 low 64 bits (seed=0) — matches GTA VI 1.0.2.1 fragment/model keys.
+inline uint64_t mm3_64(const char* s) {
+    if (!s) return 0;
+    auto rotl64 = [](uint64_t x, int r) -> uint64_t {
+        return (x << r) | (x >> (64 - r));
+    };
+    auto fmix64 = [](uint64_t k) -> uint64_t {
+        k ^= k >> 33;
+        k *= 0xff51afd7ed558ccdull;
+        k ^= k >> 33;
+        k *= 0xc4ceb9fe1a85ec53ull;
+        k ^= k >> 33;
+        return k;
+    };
+
+    const size_t n = std::strlen(s);
+    const size_t nblocks = n / 16;
+    uint64_t h1 = 0, h2 = 0;
+    constexpr uint64_t c1 = 0x87c37b91114253d5ull;
+    constexpr uint64_t c2 = 0x4cf5ad432745937full;
+
+    auto lowerByte = [&](size_t i) -> uint8_t {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c >= 'A' && c <= 'Z') c = static_cast<unsigned char>(c + ('a' - 'A'));
+        return static_cast<uint8_t>(c);
+    };
+
+    for (size_t i = 0; i < nblocks; ++i) {
+        uint64_t k1 = 0, k2 = 0;
+        for (int b = 0; b < 8; ++b) {
+            k1 |= static_cast<uint64_t>(lowerByte(i * 16 + b)) << (b * 8);
+            k2 |= static_cast<uint64_t>(lowerByte(i * 16 + 8 + b)) << (b * 8);
+        }
+        k1 *= c1; k1 = rotl64(k1, 31); k1 *= c2; h1 ^= k1;
+        h1 = rotl64(h1, 27); h1 += h2; h1 = h1 * 5 + 0x52dce729ull;
+        k2 *= c2; k2 = rotl64(k2, 33); k2 *= c1; h2 ^= k2;
+        h2 = rotl64(h2, 31); h2 += h1; h2 = h2 * 5 + 0x38495ab5ull;
+    }
+
+    uint64_t k1 = 0, k2 = 0;
+    const size_t tail = nblocks * 16;
+    for (size_t i = n - tail; i-- > 0; ) {
+        if (i >= 8) k2 = (k2 << 8) | lowerByte(tail + i);
+        else        k1 = (k1 << 8) | lowerByte(tail + i);
+    }
+    if ((n - tail) > 8) { k2 *= c2; k2 = rotl64(k2, 33); k2 *= c1; h2 ^= k2; }
+    if ((n - tail) > 0) { k1 *= c1; k1 = rotl64(k1, 31); k1 *= c2; h1 ^= k1; }
+
+    h1 ^= static_cast<uint64_t>(n);
+    h2 ^= static_cast<uint64_t>(n);
+    h1 += h2; h2 += h1;
+    h1 = fmix64(h1); h2 = fmix64(h2);
+    h1 += h2;
+    return h1;
 }
 
 }  // namespace sm

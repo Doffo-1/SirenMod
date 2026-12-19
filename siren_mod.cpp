@@ -124,18 +124,39 @@ struct EntityKeyHash {
     }
 };
 
+// Verified standalone lightbar fragment models from GTA VI 1.0.2.1 FragmentList.ini
+struct RoofBarModel {
+    const char* label;
+    const char* modelName;
+    bool isAmber;
+};
+constexpr RoofBarModel kRoofBarModels[] = {
+    {"Lightbar 1A",          "cmn_siren_roofbar1_01",          false},
+    {"Lightbar 1B",          "cmn_siren_roofbar1_02",          false},
+    {"Lightbar 1B (Tinted)", "cmn_siren_roofbar1_02_tinted_rb",false},
+    {"Lightbar 1C",          "cmn_siren_roofbar1_03",          false},
+    {"Lightbar 1D",          "cmn_siren_roofbar1_04",          false},
+    {"Lightbar 1E",          "cmn_siren_roofbar1_05",          false},
+    {"Round Beacon (Small)", "cmn_siren_roof_round_01_sml_x1", false},
+    {"Round Beacon (Med)",   "cmn_siren_roof_round_01_med_x1", false},
+    {"Amber Beacon",         "cmn_siren_roof_round_02a_am_x1", true},
+};
+
 struct VehicleSirenState {
     bool strobeArmed = false;      // roof 3D lights follow siren (or forced on)
     bool strobeForceOn = false;    // manual strobe-only mode (for cars without native siren)
     double previewUntil = 0.0;     // brief visual flash preview after installing in Customs shop
     bool nativeMutedForMusic = false;
+    bool stealthApplied = false;   // vehicle marked owned/not-stolen/no-wanted-influence
+    Object attachedBarObj{};       // roof-mounted lightbar prop spawned via ViceHook spawnObject
+    int attachedBarIdx = -1;
     std::vector<uint32_t> fittedRoofHashes;
     bool lightsCurrentlyOverridden = false;
 };
 
 std::unordered_map<EntityKey, VehicleSirenState, EntityKeyHash> g_vehStates;
 
-// Persistent crash-guard slots for optional light/audio natives (saved under [Guard] in SirenMod.ini)
+// Persistent crash-guard slots for optional light/audio/attach/stealth natives (saved under [Guard] in SirenMod.ini)
 enum class OptGuard : int {
     OffsetWorld = 0,
     DrawLight = 1,
@@ -147,24 +168,40 @@ enum class OptGuard : int {
     RadioTurnEntityOn = 7,
     RadioSetVolume = 8,
     MuteSirens = 9,
-    Count = 10
+    AttachEntity = 10,
+    DetachEntity = 11,
+    SetCollision = 12,
+    DeleteObject = 13,
+    PoliceIgnore = 14,
+    VehStolen = 15,
+    VehOwned = 16,
+    VehInfluenceWanted = 17,
+    Count = 18
 };
 enum class GuardState : int { Untested = 0, Ok = 1, Broken = 2 };
 GuardState g_optGuards[static_cast<int>(OptGuard::Count)] = {};
 
 const char* optGuardName(OptGuard id) {
     switch (id) {
-        case OptGuard::OffsetWorld:       return "GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS";
-        case OptGuard::DrawLight:         return "DRAW_LIGHT_WITH_RANGE";
-        case OptGuard::Fullbeam:          return "SET_VEHICLE_FULLBEAM";
-        case OptGuard::Indicator:         return "SET_VEHICLE_INDICATOR_LIGHTS";
-        case OptGuard::RadioIsOn:         return "GET_LOCAL_PLAYER_RADIO_IS_ON";
-        case OptGuard::RadioStationIdx:   return "GET_PLAYER_RADIO_STATION_INDEX";
-        case OptGuard::RadioTurnPlayerOn: return "TURN_PLAYER_RADIO_ON";
-        case OptGuard::RadioTurnEntityOn: return "TURN_ENTITY_RADIO_ON";
-        case OptGuard::RadioSetVolume:    return "SET_ENTITY_RADIO_VOLUME";
-        case OptGuard::MuteSirens:        return "SET_VEHICLE_HAS_MUTED_SIRENS";
-        default:                          return "UNKNOWN";
+        case OptGuard::OffsetWorld:        return "GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS";
+        case OptGuard::DrawLight:          return "DRAW_LIGHT_WITH_RANGE";
+        case OptGuard::Fullbeam:           return "SET_VEHICLE_FULLBEAM";
+        case OptGuard::Indicator:          return "SET_VEHICLE_INDICATOR_LIGHTS";
+        case OptGuard::RadioIsOn:          return "GET_LOCAL_PLAYER_RADIO_IS_ON";
+        case OptGuard::RadioStationIdx:    return "GET_PLAYER_RADIO_STATION_INDEX";
+        case OptGuard::RadioTurnPlayerOn:  return "TURN_PLAYER_RADIO_ON";
+        case OptGuard::RadioTurnEntityOn:  return "TURN_ENTITY_RADIO_ON";
+        case OptGuard::RadioSetVolume:     return "SET_ENTITY_RADIO_VOLUME";
+        case OptGuard::MuteSirens:         return "SET_VEHICLE_HAS_MUTED_SIRENS";
+        case OptGuard::AttachEntity:       return "ATTACH_ENTITY_TO_ENTITY";
+        case OptGuard::DetachEntity:       return "DETACH_ENTITY";
+        case OptGuard::SetCollision:       return "SET_ENTITY_COLLISION";
+        case OptGuard::DeleteObject:       return "DELETE_OBJECT";
+        case OptGuard::PoliceIgnore:       return "SET_POLICE_IGNORE_PLAYER";
+        case OptGuard::VehStolen:          return "SET_VEHICLE_IS_STOLEN";
+        case OptGuard::VehOwned:           return "SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER";
+        case OptGuard::VehInfluenceWanted: return "SET_VEHICLE_INFLUENCES_WANTED_LEVEL";
+        default:                           return "UNKNOWN";
     }
 }
 
@@ -236,6 +273,8 @@ bool g_wasMusicOnBeforeSiren = false;
 bool g_prevAnySirenOn = false;
 double g_nextRadioCheckAt = 0.0;
 bool g_lastRadioDuckApplied = false;
+bool g_policeIgnoreApplied = false;
+Ped g_lastIgnoredPed{};
 
 void showBanner(const std::string& text, double seconds = 2.4) {
     g_bannerText = text;
@@ -390,11 +429,146 @@ void enableVehicleRadio(const Vehicle& veh) {
 }
 
 void getSafeRoofOffset(float* outRoofZ, float* outHalfWidth) {
-    // Safe fixed local-space roof baseline (GET_MODEL_DIMENSIONS 0x2FAB58182347222A
-    // faulted with 0xC0000005 under ViceHook 0.3.2 on 1.0.2.1 and is removed).
-    // Fine-tune per vehicle with Roof Light Height Offset in the F8 menu.
-    *outRoofZ = 1.25f;
+    // Follows the user's configured Roof Lightbar mount height so the 3D flashing
+    // glow stays locked onto the top of the physical lightbar / roof.
+    *outRoofZ = g_cfg.bar_offset_z + g_cfg.strobe_height_offset;
     *outHalfWidth = 0.45f;
+}
+
+void removeLegacyModSlotRoofBars(const Vehicle& veh, VehicleSirenState& st) {
+    // Removes any old addPart-fitted cmn_siren_roofbar* mod items (which clip into the
+    // door/origin on non-police sports cars like the Elegy).
+    static const char* kOldBars[] = {
+        "cmn_siren_roofbar1_01", "cmn_siren_roofbar1_02", "cmn_siren_roofbar1_03",
+        "cmn_siren_roofbar1_04", "cmn_siren_roofbar1_05", "cmn_siren_roofbar1_06",
+    };
+    for (const char* name : kOldBars) {
+        vmods::removeModItem(veh, joaat(name));
+    }
+    for (uint32_t h : st.fittedRoofHashes) {
+        vmods::removeModItem(veh, h);
+    }
+    st.fittedRoofHashes.clear();
+}
+
+void detachAndDeleteBar(VehicleSirenState& st) {
+    if (!st.attachedBarObj.valid()) {
+        st.attachedBarIdx = -1;
+        return;
+    }
+    Object obj = st.attachedBarObj;
+    if (g_vh.nativeExists(natives::DOES_ENTITY_EXIST) && invoke<bool>(natives::DOES_ENTITY_EXIST, obj)) {
+        if (optGuardBegin(OptGuard::DetachEntity, natives::DETACH_ENTITY)) {
+            invoke<void>(natives::DETACH_ENTITY, obj, false, false);
+            optGuardOk(OptGuard::DetachEntity);
+        }
+        if (optGuardBegin(OptGuard::DeleteObject, natives::DELETE_OBJECT)) {
+            invoke<void>(natives::DELETE_OBJECT, reinterpret_cast<uint64_t>(&obj));
+            optGuardOk(OptGuard::DeleteObject);
+        }
+    }
+    st.attachedBarObj = Object{};
+    st.attachedBarIdx = -1;
+}
+
+void reattachRoofBar(const Vehicle& veh, VehicleSirenState& st) {
+    if (!veh.valid() || !st.attachedBarObj.valid()) return;
+    if (g_vh.nativeExists(natives::DOES_ENTITY_EXIST) &&
+        (!invoke<bool>(natives::DOES_ENTITY_EXIST, st.attachedBarObj) ||
+         !invoke<bool>(natives::DOES_ENTITY_EXIST, veh))) {
+        st.attachedBarObj = Object{};
+        st.attachedBarIdx = -1;
+        return;
+    }
+    if (optGuardBegin(OptGuard::SetCollision, natives::SET_ENTITY_COLLISION)) {
+        invoke<void>(natives::SET_ENTITY_COLLISION, st.attachedBarObj, false, false, false);
+        optGuardOk(OptGuard::SetCollision);
+    }
+    if (optGuardBegin(OptGuard::AttachEntity, natives::ATTACH_ENTITY_TO_ENTITY)) {
+        constexpr float kDegToRad = 3.14159265f / 180.0f;
+        const Vector3 pos{g_cfg.bar_offset_x, g_cfg.bar_offset_y, g_cfg.bar_offset_z, 0.0f};
+        const Vector3 rot{0.0f, 0.0f, static_cast<float>(g_cfg.bar_yaw_deg) * kDegToRad, 0.0f};
+        invoke<void>(natives::ATTACH_ENTITY_TO_ENTITY,
+                     st.attachedBarObj, veh, -1, pos, rot,
+                     false, false, false, false, 2);
+        optGuardOk(OptGuard::AttachEntity);
+    }
+}
+
+bool spawnAndAttachRoofBar(const Vehicle& veh, VehicleSirenState& st, int barIdx, const char** errOut) {
+    if (errOut) *errOut = nullptr;
+    constexpr int kCount = static_cast<int>(sizeof(kRoofBarModels) / sizeof(kRoofBarModels[0]));
+    if (!veh.valid() || barIdx < 0 || barIdx >= kCount) {
+        if (errOut) *errOut = "Invalid vehicle or lightbar index";
+        return false;
+    }
+    if (!g_vh.spawnObject) {
+        if (errOut) *errOut = "ViceHook spawnObject unavailable";
+        return false;
+    }
+    detachAndDeleteBar(st);
+    removeLegacyModSlotRoofBars(veh, st);
+
+    const auto& bar = kRoofBarModels[barIdx];
+    const uint64_t key = mm3_64(bar.modelName);
+    Vector3 spawnPos{};
+    if (g_vh.nativeExists(natives::GET_ENTITY_COORDS)) {
+        spawnPos = invoke<Vector3>(natives::GET_ENTITY_COORDS, veh, true);
+    }
+    spawnPos.z += g_cfg.bar_offset_z + 0.5f;
+
+    Object obj{};
+    if (!g_vh.spawnObject(key, spawnPos, &obj) || !obj.valid()) {
+        logf("[SirenMod] roofbar: spawnObject failed for %s (0x%016llX)",
+             bar.modelName, static_cast<unsigned long long>(key));
+        if (errOut) *errOut = "Could not spawn lightbar object";
+        return false;
+    }
+    st.attachedBarObj = obj;
+    st.attachedBarIdx = barIdx;
+    reattachRoofBar(veh, st);
+    logf("[SirenMod] roofbar: mounted %s (0x%016llX) at (%.2f, %.2f, %.2f) yaw=%d",
+         bar.modelName, static_cast<unsigned long long>(key),
+         g_cfg.bar_offset_x, g_cfg.bar_offset_y, g_cfg.bar_offset_z, g_cfg.bar_yaw_deg);
+    return true;
+}
+
+void setPoliceStealth(const Ped& ped, const Vehicle& veh, bool active) {
+    if (active && veh.valid() && ped.valid()) {
+        auto it = g_vehStates.find({veh.a, veh.b});
+        if (it != g_vehStates.end() && !it->second.stealthApplied) {
+            if (optGuardBegin(OptGuard::VehStolen, natives::SET_VEHICLE_IS_STOLEN)) {
+                invoke<void>(natives::SET_VEHICLE_IS_STOLEN, veh, false);
+                optGuardOk(OptGuard::VehStolen);
+            }
+            if (optGuardBegin(OptGuard::VehOwned, natives::SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER)) {
+                invoke<void>(natives::SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER, veh, true);
+                optGuardOk(OptGuard::VehOwned);
+            }
+            if (optGuardBegin(OptGuard::VehInfluenceWanted, natives::SET_VEHICLE_INFLUENCES_WANTED_LEVEL)) {
+                invoke<void>(natives::SET_VEHICLE_INFLUENCES_WANTED_LEVEL, veh, false);
+                optGuardOk(OptGuard::VehInfluenceWanted);
+            }
+            it->second.stealthApplied = true;
+        }
+        if (!g_policeIgnoreApplied || g_lastIgnoredPed != ped) {
+            if (optGuardBegin(OptGuard::PoliceIgnore, natives::SET_POLICE_IGNORE_PLAYER)) {
+                invoke<void>(natives::SET_POLICE_IGNORE_PLAYER, ped, true);
+                optGuardOk(OptGuard::PoliceIgnore);
+                g_policeIgnoreApplied = true;
+                g_lastIgnoredPed = ped;
+            }
+        }
+    } else if (g_policeIgnoreApplied) {
+        const Ped target = g_lastIgnoredPed.valid() ? g_lastIgnoredPed : ped;
+        if (target.valid() && g_vh.nativeExists(natives::DOES_ENTITY_EXIST) &&
+            invoke<bool>(natives::DOES_ENTITY_EXIST, target) &&
+            g_optGuards[static_cast<int>(OptGuard::PoliceIgnore)] == GuardState::Ok) {
+            invoke<void>(natives::SET_POLICE_IGNORE_PLAYER, target, false);
+        }
+        g_policeIgnoreApplied = false;
+        g_lastIgnoredPed = Ped{};
+    }
 }
 
 const char* findNearbyModShop(const Vehicle& veh) {
@@ -509,32 +683,33 @@ void applyStrobeFrame(const Vehicle& veh, float dt, bool active) {
     if (g_cfg.strobe_dynamic_lights &&
         optGuardBegin(OptGuard::OffsetWorld, natives::GET_OFFSET_FROM_ENTITY_IN_WORLD) &&
         optGuardBegin(OptGuard::DrawLight, natives::DRAW_LIGHT_WITH_RANGE)) {
-        float roofZ = 1.25f, halfW = 0.45f;
+        float roofZ = 0.88f, halfW = 0.45f;
         getSafeRoofOffset(&roofZ, &halfW);
-        const float z = roofZ + g_cfg.strobe_height_offset;
+        const float z = roofZ;
+        const float yOff = g_cfg.bar_offset_y;
 
         int r1, g1, b1, r2, g2, b2;
         getStrobeRGB(g_cfg.strobe_color, &r1, &g1, &b1, &r2, &g2, &b2);
 
         if (leftOn) {
-            float xOff = -halfW;
+            float xOff = g_cfg.bar_offset_x - halfW;
             if (g_cfg.strobe_pattern == static_cast<int>(StrobePattern::Sweep)) {
-                xOff = -halfW + (static_cast<float>(g_strobeStep) / 3.0f) * halfW;
+                xOff = g_cfg.bar_offset_x - halfW + (static_cast<float>(g_strobeStep) / 3.0f) * halfW;
             }
             const Vector3 lpos = invoke<Vector3>(natives::GET_OFFSET_FROM_ENTITY_IN_WORLD, veh,
-                                                 Vector3{xOff, 0.05f, z, 0.0f});
+                                                 Vector3{xOff, yOff, z, 0.0f});
             optGuardOk(OptGuard::OffsetWorld);
             invoke<void>(natives::DRAW_LIGHT_WITH_RANGE, lpos, r1, g1, b1,
                          g_cfg.strobe_range, g_cfg.strobe_intensity);
             optGuardOk(OptGuard::DrawLight);
         }
         if (rightOn) {
-            float xOff = halfW;
+            float xOff = g_cfg.bar_offset_x + halfW;
             if (g_cfg.strobe_pattern == static_cast<int>(StrobePattern::Sweep)) {
-                xOff = static_cast<float>(g_strobeStep - 3) / 3.0f * halfW;
+                xOff = g_cfg.bar_offset_x + static_cast<float>(g_strobeStep - 3) / 3.0f * halfW;
             }
             const Vector3 rpos = invoke<Vector3>(natives::GET_OFFSET_FROM_ENTITY_IN_WORLD, veh,
-                                                 Vector3{xOff, 0.05f, z, 0.0f});
+                                                 Vector3{xOff, yOff, z, 0.0f});
             optGuardOk(OptGuard::OffsetWorld);
             invoke<void>(natives::DRAW_LIGHT_WITH_RANGE, rpos, r2, g2, b2,
                          g_cfg.strobe_range, g_cfg.strobe_intensity);
@@ -592,20 +767,25 @@ std::vector<MenuRow> buildMenuRows(const Vehicle& veh) {
             110, -1
         });
 
-        const auto& bars = vmods::discoverRoofLightbars();
-        for (size_t i = 0; i < bars.size(); ++i) {
-            bool fitted = false;
-            if (st) {
-                for (uint32_t fh : st->fittedRoofHashes) {
-                    if (fh == bars[i].hash) { fitted = true; break; }
-                }
-            }
+        constexpr int kBarCount = static_cast<int>(sizeof(kRoofBarModels) / sizeof(kRoofBarModels[0]));
+        for (int i = 0; i < kBarCount; ++i) {
+            const bool fitted = (st && st->attachedBarIdx == i && st->attachedBarObj.valid());
             rows.push_back({
-                std::string("Roof: ") + bars[i].label,
-                fitted ? "FITTED" : (bars[i].is_amber ? "Amber" : "Fit + Siren"),
-                200 + static_cast<int>(i), static_cast<int>(i)
+                std::string("Roof Mount: ") + kRoofBarModels[i].label,
+                fitted ? "ON ROOF" : (kRoofBarModels[i].isAmber ? "Amber" : "Mount"),
+                200 + i, i
             });
         }
+
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%+.2f m", g_cfg.bar_offset_z);
+        rows.push_back({"Bar Height (Z)", buf, 111, -1});
+        std::snprintf(buf, sizeof(buf), "%+.2f m", g_cfg.bar_offset_y);
+        rows.push_back({"Bar Fwd / Back (Y)", buf, 112, -1});
+        std::snprintf(buf, sizeof(buf), "%+.2f m", g_cfg.bar_offset_x);
+        rows.push_back({"Bar Left / Right (X)", buf, 113, -1});
+        std::snprintf(buf, sizeof(buf), "%d deg", g_cfg.bar_yaw_deg);
+        rows.push_back({"Bar Rotate (Yaw)", buf, 114, -1});
 
         const bool strobeOn = st && st->strobeForceOn;
         rows.push_back({"Roof Strobe Lights (Any Vehicle)", strobeOn ? "ON" : "OFF", 101, -1});
@@ -614,9 +794,8 @@ std::vector<MenuRow> buildMenuRows(const Vehicle& veh) {
         rows.push_back({"Headlight Wig-Wag & Indicators", g_cfg.strobe_headlights ? "ON" : "OFF", 104, -1});
         rows.push_back({"3D Dynamic Roof Glow", g_cfg.strobe_dynamic_lights ? "ON" : "OFF", 105, -1});
 
-        char buf[32];
         std::snprintf(buf, sizeof(buf), "%+.2f m", g_cfg.strobe_height_offset);
-        rows.push_back({"Roof Light Height Offset", buf, 106, -1});
+        rows.push_back({"Glow Offset Above Bar", buf, 106, -1});
 
         rows.push_back({"Synth Audio Fallback", g_cfg.synth_audio_fallback ? "AUTO" : "OFF", 107, -1});
         rows.push_back({"Synth Siren Tone", synthToneName(g_cfg.synth_tone), 108, -1});
@@ -655,6 +834,7 @@ std::vector<MenuRow> buildMenuRows(const Vehicle& veh) {
         std::snprintf(buf, sizeof(buf), "%.0f%%", g_cfg.synth_volume * 100.0f);
         rows.push_back({"Normal Siren Volume", buf, 316, -1});
         rows.push_back({"Enable Vehicle Radio Now", "Turn On", 317, -1});
+        rows.push_back({"Cops Ignore This Siren Car", g_cfg.ignore_cops_in_siren_car ? "ON" : "OFF", 318, -1});
 
         rows.push_back({"Customs Shops Only Install", g_cfg.customs_only_install ? "ON" : "OFF", 311, -1});
         rows.push_back({"Save Current Spot as Customs", "Add", 312, -1});
@@ -668,7 +848,7 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
     // dir: 0 = Enter/A, -1 = Left, +1 = Right
     bool configDirty = false;
     switch (row.actionId) {
-        case 100: { // Install Siren + Roof Lightbar (visual bar + 3D strobes + horn siren)
+        case 100: { // Install Siren + Roof-Mounted Lightbar (spawns on top of roof, NOT inside door!)
             if (dir != 0) break;
             if (!veh.valid()) { showBanner("Get inside a vehicle first"); break; }
             if (g_cfg.customs_only_install && g_nearbyShop == nullptr) {
@@ -685,27 +865,18 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
             VehicleSirenState& st = getVehState(veh);
             st.strobeArmed = true;              // visual 3D roof lights follow horn siren
             st.previewUntil = g_clock + 2.8;    // immediate visual flash preview in Customs shop
-            bool barFitted = false;
-            const auto& bars = vmods::discoverRoofLightbars();
-            if (!bars.empty()) {
-                const auto& bar = bars[0];
-                if (vmods::installRoofLightbar(veh, bar.hash, bar.def, nullptr)) {
-                    bool exists = false;
-                    for (uint32_t fh : st.fittedRoofHashes) if (fh == bar.hash) exists = true;
-                    if (!exists) st.fittedRoofHashes.push_back(bar.hash);
-                    barFitted = true;
-                }
-            }
+            const char* barErr = nullptr;
+            const bool barMounted = spawnAndAttachRoofBar(veh, st, 0, &barErr);
             if (g_cfg.keep_radio_accessible) {
                 enableVehicleRadio(veh);
             }
             updateVehicleRoofStatus(veh, true);
-            showBanner(barFitted
-                ? "Siren + Lightbar fitted! Horn toggles, lights flash"
-                : "Siren + Roof Strobes fitted! Horn toggles siren");
+            showBanner(barMounted
+                ? "Siren + Roof Bar mounted! Adjust Height/Fwd if needed"
+                : "Siren + Roof Strobes ready! Horn toggles siren");
             break;
         }
-        case 110: { // Install Unmarked Siren (No physical bar mesh, visual 3D strobes armed)
+        case 110: { // Install Unmarked Siren (No physical bar mesh, removes old clipped door bar!)
             if (dir != 0) break;
             if (!veh.valid()) { showBanner("Get inside a vehicle first"); break; }
             if (g_cfg.customs_only_install && g_nearbyShop == nullptr) {
@@ -720,6 +891,8 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
                 break;
             }
             VehicleSirenState& st = getVehState(veh);
+            detachAndDeleteBar(st);
+            removeLegacyModSlotRoofBars(veh, st);
             st.strobeArmed = true;
             st.previewUntil = g_clock + 2.5;
             if (g_cfg.keep_radio_accessible) {
@@ -727,6 +900,37 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
             }
             updateVehicleRoofStatus(veh, true);
             showBanner("Unmarked siren + strobes ready! Horn toggles");
+            break;
+        }
+        case 111: { // Bar Height (Z)
+            float delta = (dir == 0 ? 0.02f : 0.02f * static_cast<float>(dir));
+            g_cfg.bar_offset_z += delta;
+            g_cfg.clamp();
+            if (veh.valid()) reattachRoofBar(veh, getVehState(veh));
+            configDirty = true;
+            break;
+        }
+        case 112: { // Bar Fwd / Back (Y)
+            float delta = (dir == 0 ? 0.05f : 0.05f * static_cast<float>(dir));
+            g_cfg.bar_offset_y += delta;
+            g_cfg.clamp();
+            if (veh.valid()) reattachRoofBar(veh, getVehState(veh));
+            configDirty = true;
+            break;
+        }
+        case 113: { // Bar Left / Right (X)
+            float delta = (dir == 0 ? 0.02f : 0.02f * static_cast<float>(dir));
+            g_cfg.bar_offset_x += delta;
+            g_cfg.clamp();
+            if (veh.valid()) reattachRoofBar(veh, getVehState(veh));
+            configDirty = true;
+            break;
+        }
+        case 114: { // Bar Yaw Rotate
+            int delta = (dir == 0 ? 90 : 90 * dir);
+            g_cfg.bar_yaw_deg = ((g_cfg.bar_yaw_deg + delta) % 360 + 360) % 360;
+            if (veh.valid()) reattachRoofBar(veh, getVehState(veh));
+            configDirty = true;
             break;
         }
         case 101: { // Toggle Roof Strobe Lights (manual)
@@ -776,6 +980,9 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
             st.strobeForceOn = false;
             st.strobeArmed = false;
             st.previewUntil = 0.0;
+            st.stealthApplied = false;
+            detachAndDeleteBar(st);
+            removeLegacyModSlotRoofBars(veh, st);
             clearVehicleLightOverrides(veh);
             setNativeSirenMuted(veh, false);
             if (g_lastMutedVeh == veh) g_lastMutedVeh = Vehicle{};
@@ -849,6 +1056,10 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
             enableVehicleRadio(veh);
             showBanner("Vehicle radio enabled!");
             break;
+        case 318:
+            g_cfg.ignore_cops_in_siren_car = !g_cfg.ignore_cops_in_siren_car;
+            configDirty = true;
+            break;
         default:
             if (row.barIdx >= 0 && dir == 0) {
                 if (!veh.valid()) { showBanner("Get inside a vehicle first"); break; }
@@ -856,30 +1067,26 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
                     showBanner("Drive into a Customs mod shop (not Pay 'n' Spray)");
                     break;
                 }
-                const auto& bars = vmods::discoverRoofLightbars();
-                if (row.barIdx < static_cast<int>(bars.size())) {
-                    const auto& bar = bars[static_cast<size_t>(row.barIdx)];
-                    const char* err = nullptr;
-                    bool barOk = vmods::installRoofLightbar(veh, bar.hash, bar.def, &err);
+                constexpr int kBarCount = static_cast<int>(sizeof(kRoofBarModels) / sizeof(kRoofBarModels[0]));
+                if (row.barIdx < kBarCount) {
                     int had = 0;
                     vmods::installNativeSiren(veh, &had, nullptr);
                     VehicleSirenState& st = getVehState(veh);
                     st.strobeArmed = true;
                     st.previewUntil = g_clock + 2.8;
+                    const char* err = nullptr;
+                    const bool barOk = spawnAndAttachRoofBar(veh, st, row.barIdx, &err);
                     if (g_cfg.keep_radio_accessible) {
                         enableVehicleRadio(veh);
                     }
                     if (barOk) {
-                        bool exists = false;
-                        for (uint32_t fh : st.fittedRoofHashes) if (fh == bar.hash) exists = true;
-                        if (!exists) st.fittedRoofHashes.push_back(bar.hash);
-                        if (bar.is_amber) {
+                        if (kRoofBarModels[row.barIdx].isAmber) {
                             g_cfg.strobe_color = static_cast<int>(StrobeColor::Amber);
                             configDirty = true;
                         }
-                        showBanner(std::string("Fitted ") + bar.label + " + Siren (Horn/Shift+J)");
+                        showBanner(std::string("Mounted ") + kRoofBarModels[row.barIdx].label + " on roof!");
                     } else {
-                        showBanner(err ? err : "Roofbar refused; native siren + strobes ready");
+                        showBanner(err ? err : "Bar spawn failed; siren + strobes ready");
                     }
                     updateVehicleRoofStatus(veh, true);
                 }
@@ -1087,7 +1294,7 @@ void scriptMain() {
         g_vh.keyboardHandlerRegister(onKeyboard);
     }
 
-    logf("[SirenMod] loaded v1.1.0 (game=%u, supported1021=%d, F8/R1+Down=Roof Sirens, Ctrl+J=SirenYield, Shift+J=Strobe)",
+    logf("[SirenMod] loaded v1.2.0 (game=%u, supported1021=%d, F8/R1+Down=Roof Sirens, Ctrl+J=SirenYield, Shift+J=Strobe)",
          g_vh.getGameVersion ? g_vh.getGameVersion() : 0u,
          vmods::isSupportedBuild() ? 1 : 0);
 
@@ -1169,6 +1376,22 @@ void scriptMain() {
 
         const bool anySirenOn = nativeSirenOn || manualStrobeOn;
         const bool drawStrobe = manualStrobeOn || previewActive || (nativeSirenOn && strobeArmed);
+
+        // Refresh cached native-siren status when switching vehicles so police stealth
+        // follows whichever car the player is actually driving.
+        if (veh != g_cachedCheckVeh) {
+            updateVehicleRoofStatus(veh, true);
+        }
+
+        // Stealth from cops while driving a siren-modded vehicle so passing police don't aggro
+        bool isSirenModdedCar = anySirenOn || strobeArmed || (veh.valid() && veh == g_cachedCheckVeh && g_cachedHasNativeSiren);
+        if (veh.valid()) {
+            auto itS = g_vehStates.find({veh.a, veh.b});
+            if (itS != g_vehStates.end() && itS->second.attachedBarObj.valid()) {
+                isSirenModdedCar = true;
+            }
+        }
+        setPoliceStealth(ped, veh, g_cfg.ignore_cops_in_siren_car && veh.valid() && isSirenModdedCar);
 
         // Apply 3D dynamic roof lights & wig-wag headlights
         applyStrobeFrame(veh, dt, drawStrobe);
@@ -1306,6 +1529,10 @@ void scriptMain() {
     }
     if (g_lastMutedVeh.valid()) {
         setNativeSirenMuted(g_lastMutedVeh, false);
+    }
+    setPoliceStealth(Ped{}, Vehicle{}, false);
+    for (auto& kv : g_vehStates) {
+        detachAndDeleteBar(kv.second);
     }
     yield::releaseAll(g_cfg);
     audio::stop();

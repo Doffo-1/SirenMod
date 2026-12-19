@@ -54,7 +54,12 @@ struct Config {
     bool strobe_dynamic_lights = true; // 3D DRAW_LIGHT_WITH_RANGE roof glow
     float strobe_range = 14.0f;        // metres
     float strobe_intensity = 2.8f;     // light brightness
-    float strobe_height_offset = 0.16f;// extra metres above roof max.z
+    float strobe_height_offset = 0.16f;// extra metres above bar mount Z for 3D glow
+    float bar_offset_x = 0.00f;        // Roof-mounted lightbar left/right offset (m)
+    float bar_offset_y = -0.10f;       // Roof-mounted lightbar forward/back offset (m)
+    float bar_offset_z = 0.72f;        // Roof-mounted lightbar height above vehicle origin (m)
+    int bar_yaw_deg = 0;               // 0, 90, 180, 270 degrees (adjust if a model faces sideways)
+    bool ignore_cops_in_siren_car = true; // Stop cops chasing you just for driving a siren-modded car
 
     // Audio fallback & radio music ducking
     bool synth_audio_fallback = true;
@@ -119,6 +124,11 @@ struct Config {
         strobe_range = clampf(strobe_range, 4.0f, 35.0f);
         strobe_intensity = clampf(strobe_intensity, 0.3f, 8.0f);
         strobe_height_offset = clampf(strobe_height_offset, -0.5f, 1.5f);
+        bar_offset_x = clampf(bar_offset_x, -1.0f, 1.0f);
+        bar_offset_y = clampf(bar_offset_y, -2.5f, 2.5f);
+        bar_offset_z = clampf(bar_offset_z, -0.5f, 2.5f);
+        bar_yaw_deg = ((bar_yaw_deg % 360) + 360) % 360;
+        bar_yaw_deg = (bar_yaw_deg / 90) * 90;
         synth_volume = clampf(synth_volume, 0.0f, 0.8f);
         synth_music_volume = clampf(synth_music_volume, 0.0f, 0.4f);
         modshop_radius_m = clampf(modshop_radius_m, 10.0f, 60.0f);
@@ -225,6 +235,11 @@ inline void loadConfig(Config& cfg, const std::string& path) {
     cfg.strobe_range = ini_detail::readFloat(p, "Lights", "RangeM", cfg.strobe_range);
     cfg.strobe_intensity = ini_detail::readFloat(p, "Lights", "Intensity", cfg.strobe_intensity);
     cfg.strobe_height_offset = ini_detail::readFloat(p, "Lights", "HeightOffsetM", cfg.strobe_height_offset);
+    cfg.bar_offset_x = ini_detail::readFloat(p, "Lights", "BarOffsetX", cfg.bar_offset_x);
+    cfg.bar_offset_y = ini_detail::readFloat(p, "Lights", "BarOffsetY", cfg.bar_offset_y);
+    cfg.bar_offset_z = ini_detail::readFloat(p, "Lights", "BarOffsetZ", cfg.bar_offset_z);
+    cfg.bar_yaw_deg = ini_detail::readInt(p, "Lights", "BarYawDeg", cfg.bar_yaw_deg);
+    cfg.ignore_cops_in_siren_car = ini_detail::readBool(p, "Stealth", "IgnoreCopsInSirenCar", cfg.ignore_cops_in_siren_car);
 
     cfg.synth_audio_fallback = ini_detail::readBool(p, "Audio", "SynthFallback", cfg.synth_audio_fallback);
     cfg.keep_radio_accessible = ini_detail::readBool(p, "Audio", "KeepRadioAccessible", cfg.keep_radio_accessible);
@@ -269,6 +284,11 @@ inline void saveConfig(const Config& cfg, const std::string& path) {
     ini_detail::writeFloat(p, "Lights", "RangeM", cfg.strobe_range);
     ini_detail::writeFloat(p, "Lights", "Intensity", cfg.strobe_intensity);
     ini_detail::writeFloat(p, "Lights", "HeightOffsetM", cfg.strobe_height_offset);
+    ini_detail::writeFloat(p, "Lights", "BarOffsetX", cfg.bar_offset_x);
+    ini_detail::writeFloat(p, "Lights", "BarOffsetY", cfg.bar_offset_y);
+    ini_detail::writeFloat(p, "Lights", "BarOffsetZ", cfg.bar_offset_z);
+    ini_detail::writeInt(p, "Lights", "BarYawDeg", cfg.bar_yaw_deg);
+    ini_detail::writeBool(p, "Stealth", "IgnoreCopsInSirenCar", cfg.ignore_cops_in_siren_car);
 
     ini_detail::writeBool(p, "Audio", "SynthFallback", cfg.synth_audio_fallback);
     ini_detail::writeBool(p, "Audio", "KeepRadioAccessible", cfg.keep_radio_accessible);

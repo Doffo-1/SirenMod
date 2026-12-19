@@ -43,6 +43,10 @@ int main() {
     CHECK(sm::joaat("cmn_siren_roofbar1_02") == 0xB7EC0DD7u, "joaat('cmn_siren_roofbar1_02') matches 0xB7EC0DD7");
     CHECK(sm::joaat("police") == 0x79FBB0C5u, "joaat('police') matches 0x79FBB0C5");
     CHECK(sm::joaat("ROOF") == 0xBC96A7E5u, "joaat is case-insensitive");
+    CHECK(sm::mm3_64("lowline") == 0xE72C86983FEF4C16ull, "mm3_64('lowline') matches GTA VI key");
+    CHECK(sm::mm3_64("stanierg2") == 0xBF0A70C52349C98Full, "mm3_64('stanierg2') matches GTA VI key");
+    CHECK(sm::mm3_64("buffalo6") == 0x006FB8715D528CAEull, "mm3_64('buffalo6') matches GTA VI key");
+    CHECK(sm::mm3_64("COQUETTE4") == 0x96F79E5E3405B7E9ull, "mm3_64 is case-insensitive");
 
     // 3. Config clamp & INI round-trip
     {
@@ -73,6 +77,9 @@ int main() {
         out.keep_radio_accessible = false;
         out.duck_siren_for_music = true;
         out.synth_music_volume = 0.08f;
+        out.bar_offset_z = 0.84f;
+        out.bar_yaw_deg = 90;
+        out.ignore_cops_in_siren_car = false;
         sm::saveConfig(out, tmpIni);
 
         sm::Config in;
@@ -85,6 +92,9 @@ int main() {
         CHECK(in.keep_radio_accessible == false, "INI round-trip keep_radio_accessible");
         CHECK(in.duck_siren_for_music == true, "INI round-trip duck_siren_for_music");
         CHECK(nearf(in.synth_music_volume, 0.08f), "INI round-trip synth_music_volume");
+        CHECK(nearf(in.bar_offset_z, 0.84f), "INI round-trip bar_offset_z");
+        CHECK(in.bar_yaw_deg == 90, "INI round-trip bar_yaw_deg");
+        CHECK(in.ignore_cops_in_siren_car == false, "INI round-trip ignore_cops_in_siren_car");
         DeleteFileA(tmpIni.c_str());
     }
 
