@@ -1,0 +1,37 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Locate release zip
+        id: pkg
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          ZIP="dist/SirenMod-${TAG}.zip"
+          if [ ! -f "$ZIP" ]; then
+            echo "::error::Missing expected archive: $ZIP"
+            exit 1
+          fi
+          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "SirenMod ${{ github.ref_name }}"
+          generate_release_notes: true
+          body: |
+            Extract **`SirenMod-${{ github.ref_name }}.zip`** directly into your VODKA `mods\` folder (so `SirenMod.asi` sits at `vodka-win64\mods\SirenMod.asi`).
+
+            Special thanks to **[@nilszh](https://github.com/nilszh)** for the original **[Make Way (`siren-yield`)](https://github.com/nilszh/make-way)** script!
+          files: ${{ steps.pkg.outputs.zip }}
