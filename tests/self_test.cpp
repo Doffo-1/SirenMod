@@ -1,5 +1,7 @@
 // SirenMod self-test suite (runs standalone outside the game).
 #include "../config.h"
+#include "../dualsense_hid.h"
+#include "../input_block.h"
 #include "../siren_audio.h"
 #include "../siren_yield.h"
 #include "../vh_api.h"
@@ -68,6 +70,9 @@ int main() {
         out.side_shift_m = 3.25f;
         out.cross_stop = true;
         out.yield_enabled = false;
+        out.keep_radio_accessible = false;
+        out.duck_siren_for_music = true;
+        out.synth_music_volume = 0.08f;
         sm::saveConfig(out, tmpIni);
 
         sm::Config in;
@@ -77,6 +82,9 @@ int main() {
         CHECK(nearf(in.side_shift_m, 3.25f), "INI round-trip side_shift_m");
         CHECK(in.cross_stop == true, "INI round-trip cross_stop");
         CHECK(in.yield_enabled == false, "INI round-trip yield_enabled");
+        CHECK(in.keep_radio_accessible == false, "INI round-trip keep_radio_accessible");
+        CHECK(in.duck_siren_for_music == true, "INI round-trip duck_siren_for_music");
+        CHECK(nearf(in.synth_music_volume, 0.08f), "INI round-trip synth_music_volume");
         DeleteFileA(tmpIni.c_str());
     }
 
@@ -143,6 +151,53 @@ int main() {
         }
         CHECK(allBounded, "synth audio samples finite and bounded in [-1, 1] for all tones");
         CHECK(nonZero, "synth audio produces full-scale non-silent waveform");
+    }
+
+    // 6. DualSense / DualShock 4 HID report parsing
+    {
+        // DualSense USB report (id=0x01, reportSize=64): Cross (0x20) + D-pad Down (0x04) + R1 (0x02) + stick Up
+        uint8_t dsUsb[64] = {};
+        dsUsb[0] = 0x01;
+        dsUsb[1] = 128;  // LX neutral
+        dsUsb[2] = 0;    // LY full up -> positive thumbLY
+        dsUsb[8] = 0x04 | 0x20; // D-pad Down + Cross
+        dsUsb[9] = 0x02;        // R1
+        sm::VhPad pad{};
+        CHECK(sm::hidpad::parseSonyReport(sm::hidpad::PadKind::DualSense, 64, dsUsb, sizeof(dsUsb), &pad),
+              "parse DualSense USB report");
+        CHECK((pad.buttons & sm::kPadDpadDown) && (pad.buttons & sm::kPadA) && (pad.buttons & sm::kPadRB),
+              "DualSense USB buttons (Down + Cross/A + R1/RB)");
+        CHECK(pad.thumbLY > 20000, "DualSense USB stick Y inverted to XInput positive-up");
+
+        // DualSense Bluetooth report (id=0x31): Circle (0x40) + L1 (0x01) + D-pad Left (0x06)
+        uint8_t dsBt[78] = {};
+        dsBt[0] = 0x31;
+        dsBt[9] = 0x06 | 0x40; // D-pad Left + Circle
+        dsBt[10] = 0x01;       // L1
+        CHECK(sm::hidpad::parseSonyReport(sm::hidpad::PadKind::DualSense, 78, dsBt, sizeof(dsBt), &pad),
+              "parse DualSense BT report");
+        CHECK((pad.buttons & sm::kPadDpadLeft) && (pad.buttons & sm::kPadB) && (pad.buttons & sm::kPadLB),
+              "DualSense BT buttons (Left + Circle/B + L1/LB)");
+
+        // DualShock 4 USB report (id=0x01, reportSize=64): D-pad Up (0x00) + Cross (0x20)
+        uint8_t ds4Usb[64] = {};
+        ds4Usb[0] = 0x01;
+        ds4Usb[5] = 0x00 | 0x20;
+        CHECK(sm::hidpad::parseSonyReport(sm::hidpad::PadKind::DualShock4, 64, ds4Usb, sizeof(ds4Usb), &pad),
+              "parse DualShock 4 USB report");
+        CHECK((pad.buttons & sm::kPadDpadUp) && (pad.buttons & sm::kPadA),
+              "DualShock 4 USB buttons (Up + Cross/A)");
+    }
+
+    // 7. Menu input blocker key list
+    {
+        CHECK(sm::input_block::isBlockedKey(VK_UP) && sm::input_block::isBlockedKey(VK_DOWN) &&
+              sm::input_block::isBlockedKey(VK_LEFT) && sm::input_block::isBlockedKey(VK_RIGHT) &&
+              sm::input_block::isBlockedKey(VK_RETURN) && sm::input_block::isBlockedKey(VK_BACK),
+              "input_block blocks arrow keys, Enter, and Backspace while menu open");
+        CHECK(!sm::input_block::isBlockedKey('W') && !sm::input_block::isBlockedKey('S') &&
+              !sm::input_block::isBlockedKey('H'),
+              "input_block leaves driving/horn keys (W/S/H) unblocked");
     }
 
     if (g_failures == 0) {

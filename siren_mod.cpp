@@ -8,6 +8,8 @@
 //   - Integrated SirenYield (Make Way v1.0) native C++20 engine with crash guards and Ctrl+J toggle.
 
 #include "config.h"
+#include "dualsense_hid.h"
+#include "input_block.h"
 #include "siren_audio.h"
 #include "siren_yield.h"
 #include "vh_api.h"
@@ -125,69 +127,83 @@ struct EntityKeyHash {
 struct VehicleSirenState {
     bool strobeArmed = false;      // roof 3D lights follow siren (or forced on)
     bool strobeForceOn = false;    // manual strobe-only mode (for cars without native siren)
+    double previewUntil = 0.0;     // brief visual flash preview after installing in Customs shop
+    bool nativeMutedForMusic = false;
     std::vector<uint32_t> fittedRoofHashes;
     bool lightsCurrentlyOverridden = false;
 };
 
 std::unordered_map<EntityKey, VehicleSirenState, EntityKeyHash> g_vehStates;
 
-// Persistent crash-guard slots for optional strobe light natives (saved under [Guard] in SirenMod.ini)
-enum class LightGuard : int {
+// Persistent crash-guard slots for optional light/audio natives (saved under [Guard] in SirenMod.ini)
+enum class OptGuard : int {
     OffsetWorld = 0,
     DrawLight = 1,
     Fullbeam = 2,
     Indicator = 3,
-    Count = 4
+    RadioIsOn = 4,
+    RadioStationIdx = 5,
+    RadioTurnPlayerOn = 6,
+    RadioTurnEntityOn = 7,
+    RadioSetVolume = 8,
+    MuteSirens = 9,
+    Count = 10
 };
-enum class LightGuardState : int { Untested = 0, Ok = 1, Broken = 2 };
-LightGuardState g_lightGuards[static_cast<int>(LightGuard::Count)] = {};
+enum class GuardState : int { Untested = 0, Ok = 1, Broken = 2 };
+GuardState g_optGuards[static_cast<int>(OptGuard::Count)] = {};
 
-const char* lightGuardName(LightGuard id) {
+const char* optGuardName(OptGuard id) {
     switch (id) {
-        case LightGuard::OffsetWorld: return "GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS";
-        case LightGuard::DrawLight:   return "DRAW_LIGHT_WITH_RANGE";
-        case LightGuard::Fullbeam:    return "SET_VEHICLE_FULLBEAM";
-        case LightGuard::Indicator:   return "SET_VEHICLE_INDICATOR_LIGHTS";
-        default:                      return "UNKNOWN";
+        case OptGuard::OffsetWorld:       return "GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS";
+        case OptGuard::DrawLight:         return "DRAW_LIGHT_WITH_RANGE";
+        case OptGuard::Fullbeam:          return "SET_VEHICLE_FULLBEAM";
+        case OptGuard::Indicator:         return "SET_VEHICLE_INDICATOR_LIGHTS";
+        case OptGuard::RadioIsOn:         return "GET_LOCAL_PLAYER_RADIO_IS_ON";
+        case OptGuard::RadioStationIdx:   return "GET_PLAYER_RADIO_STATION_INDEX";
+        case OptGuard::RadioTurnPlayerOn: return "TURN_PLAYER_RADIO_ON";
+        case OptGuard::RadioTurnEntityOn: return "TURN_ENTITY_RADIO_ON";
+        case OptGuard::RadioSetVolume:    return "SET_ENTITY_RADIO_VOLUME";
+        case OptGuard::MuteSirens:        return "SET_VEHICLE_HAS_MUTED_SIRENS";
+        default:                          return "UNKNOWN";
     }
 }
 
-void initLightGuards() {
-    for (int i = 0; i < static_cast<int>(LightGuard::Count); ++i) {
-        const auto id = static_cast<LightGuard>(i);
-        std::string s = ini_detail::readString(g_iniPath.c_str(), "Guard", lightGuardName(id), "untested");
+void initOptGuards() {
+    for (int i = 0; i < static_cast<int>(OptGuard::Count); ++i) {
+        const auto id = static_cast<OptGuard>(i);
+        std::string s = ini_detail::readString(g_iniPath.c_str(), "Guard", optGuardName(id), "untested");
         if (s == "pending") {
             s = "broken";
-            ini_detail::writeString(g_iniPath.c_str(), "Guard", lightGuardName(id), "broken");
-            logf("[SirenMod] guard: %s faulted last time; keeping disabled", lightGuardName(id));
+            ini_detail::writeString(g_iniPath.c_str(), "Guard", optGuardName(id), "broken");
+            logf("[SirenMod] guard: %s faulted last time; keeping disabled", optGuardName(id));
         }
-        if (s == "ok") g_lightGuards[i] = LightGuardState::Ok;
-        else if (s == "broken") g_lightGuards[i] = LightGuardState::Broken;
-        else g_lightGuards[i] = LightGuardState::Untested;
+        if (s == "ok") g_optGuards[i] = GuardState::Ok;
+        else if (s == "broken") g_optGuards[i] = GuardState::Broken;
+        else g_optGuards[i] = GuardState::Untested;
     }
 }
 
-bool lightGuardBegin(LightGuard id, uint64_t hash) {
-    auto& st = g_lightGuards[static_cast<int>(id)];
-    if (st == LightGuardState::Broken) return false;
+bool optGuardBegin(OptGuard id, uint64_t hash) {
+    auto& st = g_optGuards[static_cast<int>(id)];
+    if (st == GuardState::Broken) return false;
     if (!g_vh.nativeExists(hash)) {
-        st = LightGuardState::Broken;
-        ini_detail::writeString(g_iniPath.c_str(), "Guard", lightGuardName(id), "broken");
+        st = GuardState::Broken;
+        ini_detail::writeString(g_iniPath.c_str(), "Guard", optGuardName(id), "broken");
         return false;
     }
-    if (st == LightGuardState::Untested) {
-        ini_detail::writeString(g_iniPath.c_str(), "Guard", lightGuardName(id), "pending");
-        logf("[SirenMod] guard: first call of %s", lightGuardName(id));
+    if (st == GuardState::Untested) {
+        ini_detail::writeString(g_iniPath.c_str(), "Guard", optGuardName(id), "pending");
+        logf("[SirenMod] guard: first call of %s", optGuardName(id));
     }
     return true;
 }
 
-void lightGuardOk(LightGuard id) {
-    auto& st = g_lightGuards[static_cast<int>(id)];
-    if (st != LightGuardState::Ok) {
-        st = LightGuardState::Ok;
-        ini_detail::writeString(g_iniPath.c_str(), "Guard", lightGuardName(id), "ok");
-        logf("[SirenMod] guard: %s -> ok", lightGuardName(id));
+void optGuardOk(OptGuard id) {
+    auto& st = g_optGuards[static_cast<int>(id)];
+    if (st != GuardState::Ok) {
+        st = GuardState::Ok;
+        ini_detail::writeString(g_iniPath.c_str(), "Guard", optGuardName(id), "ok");
+        logf("[SirenMod] guard: %s -> ok", optGuardName(id));
     }
 }
 
@@ -200,6 +216,8 @@ double g_lastTickMs = 0.0;
 double g_bannerUntil = 0.0;
 std::string g_bannerText;
 WORD g_prevPadButtons = 0;
+int g_padRepeatDir = 0; // 1=up, 2=down, 3=left, 4=right
+double g_padNextRepeatAt = 0.0;
 bool g_prevFullbeamPhase = false;
 bool g_hasCachedSirenCheck = false;
 Vehicle g_cachedCheckVeh{};
@@ -212,6 +230,12 @@ double g_nextShopCheckAt = 0.0;
 double g_strobeTimer = 0.0;
 int g_strobeStep = 0;
 Vehicle g_lastOverrideVeh{};
+Vehicle g_lastMutedVeh{};
+bool g_musicPlaying = false;
+bool g_wasMusicOnBeforeSiren = false;
+bool g_prevAnySirenOn = false;
+double g_nextRadioCheckAt = 0.0;
+bool g_lastRadioDuckApplied = false;
 
 void showBanner(const std::string& text, double seconds = 2.4) {
     g_bannerText = text;
@@ -240,17 +264,53 @@ void onKeyboard(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL wasDownBefore, BOOL isUp
         g_keyStrobeToggle.store(true, std::memory_order_relaxed);
         return;
     }
-    if (!g_menuOpen) return;
+    if (!g_menuOpen) {
+        // Also allow VK_GAMEPAD_* combo fallback if sent via keyboard handler
+        return;
+    }
 
     switch (key) {
-        case VK_UP:     case 'W': g_keyUp.store(true, std::memory_order_relaxed); break;
-        case VK_DOWN:   case 'S': g_keyDown.store(true, std::memory_order_relaxed); break;
-        case VK_LEFT:   case 'A': g_keyLeft.store(true, std::memory_order_relaxed); break;
-        case VK_RIGHT:  case 'D': g_keyRight.store(true, std::memory_order_relaxed); break;
-        case VK_RETURN: case 'E': g_keyEnter.store(true, std::memory_order_relaxed); break;
-        case VK_BACK:   case VK_ESCAPE: g_keyBack.store(true, std::memory_order_relaxed); break;
-        case 'Q':                 g_keyTabPrev.store(true, std::memory_order_relaxed); break;
-        case VK_TAB:              g_keyTabNext.store(true, std::memory_order_relaxed); break;
+        case VK_UP:
+#ifdef VK_GAMEPAD_DPAD_UP
+        case VK_GAMEPAD_DPAD_UP:
+#endif
+            g_keyUp.store(true, std::memory_order_relaxed); break;
+        case VK_DOWN:
+#ifdef VK_GAMEPAD_DPAD_DOWN
+        case VK_GAMEPAD_DPAD_DOWN:
+#endif
+            g_keyDown.store(true, std::memory_order_relaxed); break;
+        case VK_LEFT:
+#ifdef VK_GAMEPAD_DPAD_LEFT
+        case VK_GAMEPAD_DPAD_LEFT:
+#endif
+            g_keyLeft.store(true, std::memory_order_relaxed); break;
+        case VK_RIGHT:
+#ifdef VK_GAMEPAD_DPAD_RIGHT
+        case VK_GAMEPAD_DPAD_RIGHT:
+#endif
+            g_keyRight.store(true, std::memory_order_relaxed); break;
+        case VK_RETURN:
+#ifdef VK_GAMEPAD_A
+        case VK_GAMEPAD_A:
+#endif
+            g_keyEnter.store(true, std::memory_order_relaxed); break;
+        case VK_BACK:
+        case VK_ESCAPE:
+#ifdef VK_GAMEPAD_B
+        case VK_GAMEPAD_B:
+#endif
+            g_keyBack.store(true, std::memory_order_relaxed); break;
+        case 'Q':
+#ifdef VK_GAMEPAD_LEFT_SHOULDER
+        case VK_GAMEPAD_LEFT_SHOULDER:
+#endif
+            g_keyTabPrev.store(true, std::memory_order_relaxed); break;
+        case VK_TAB:
+#ifdef VK_GAMEPAD_RIGHT_SHOULDER
+        case VK_GAMEPAD_RIGHT_SHOULDER:
+#endif
+            g_keyTabNext.store(true, std::memory_order_relaxed); break;
         default: break;
     }
 }
@@ -280,14 +340,52 @@ void getStrobeRGB(int colorIdx, int* r1, int* g1, int* b1, int* r2, int* g2, int
 void clearVehicleLightOverrides(const Vehicle& veh) {
     if (!veh.valid()) return;
     if (g_vh.nativeExists(natives::DOES_ENTITY_EXIST) && !invoke<bool>(natives::DOES_ENTITY_EXIST, veh)) return;
-    if (g_lightGuards[static_cast<int>(LightGuard::Fullbeam)] == LightGuardState::Ok &&
+    if (g_optGuards[static_cast<int>(OptGuard::Fullbeam)] == GuardState::Ok &&
         g_vh.nativeExists(natives::SET_VEHICLE_FULLBEAM)) {
         invoke<void>(natives::SET_VEHICLE_FULLBEAM, veh, false);
     }
-    if (g_lightGuards[static_cast<int>(LightGuard::Indicator)] == LightGuardState::Ok &&
+    if (g_optGuards[static_cast<int>(OptGuard::Indicator)] == GuardState::Ok &&
         g_vh.nativeExists(natives::SET_VEHICLE_INDICATOR_LIGHTS)) {
         invoke<void>(natives::SET_VEHICLE_INDICATOR_LIGHTS, veh, 0, false);
         invoke<void>(natives::SET_VEHICLE_INDICATOR_LIGHTS, veh, 1, false);
+    }
+}
+
+void setNativeSirenMuted(const Vehicle& veh, bool muted) {
+    if (!veh.valid()) return;
+    if (g_vh.nativeExists(natives::DOES_ENTITY_EXIST) && !invoke<bool>(natives::DOES_ENTITY_EXIST, veh)) return;
+    if (optGuardBegin(OptGuard::MuteSirens, natives::SET_VEHICLE_HAS_MUTED_SIRENS)) {
+        invoke<void>(natives::SET_VEHICLE_HAS_MUTED_SIRENS, veh, muted);
+        optGuardOk(OptGuard::MuteSirens);
+    }
+}
+
+bool queryIsRadioMusicPlaying() {
+    bool on = false;
+    if (optGuardBegin(OptGuard::RadioIsOn, natives::GET_LOCAL_PLAYER_RADIO_IS_ON)) {
+        on = invoke<bool>(natives::GET_LOCAL_PLAYER_RADIO_IS_ON);
+        optGuardOk(OptGuard::RadioIsOn);
+    }
+    if (!on && optGuardBegin(OptGuard::RadioStationIdx, natives::GET_PLAYER_RADIO_STATION_INDEX)) {
+        const int idx = invoke<int>(natives::GET_PLAYER_RADIO_STATION_INDEX);
+        optGuardOk(OptGuard::RadioStationIdx);
+        if (idx >= 0 && idx < 255) on = true;
+    }
+    return on;
+}
+
+void enableVehicleRadio(const Vehicle& veh) {
+    if (optGuardBegin(OptGuard::RadioTurnPlayerOn, natives::TURN_PLAYER_RADIO_ON)) {
+        invoke<bool>(natives::TURN_PLAYER_RADIO_ON, true);
+        optGuardOk(OptGuard::RadioTurnPlayerOn);
+    }
+    if (veh.valid() && optGuardBegin(OptGuard::RadioTurnEntityOn, natives::TURN_ENTITY_RADIO_ON)) {
+        invoke<bool>(natives::TURN_ENTITY_RADIO_ON, veh, true);
+        optGuardOk(OptGuard::RadioTurnEntityOn);
+    }
+    if (veh.valid() && optGuardBegin(OptGuard::RadioSetVolume, natives::SET_ENTITY_RADIO_VOLUME)) {
+        invoke<bool>(natives::SET_ENTITY_RADIO_VOLUME, veh, 1.0f, true);
+        optGuardOk(OptGuard::RadioSetVolume);
     }
 }
 
@@ -409,8 +507,8 @@ void applyStrobeFrame(const Vehicle& veh, float dt, bool active) {
     }
 
     if (g_cfg.strobe_dynamic_lights &&
-        lightGuardBegin(LightGuard::OffsetWorld, natives::GET_OFFSET_FROM_ENTITY_IN_WORLD) &&
-        lightGuardBegin(LightGuard::DrawLight, natives::DRAW_LIGHT_WITH_RANGE)) {
+        optGuardBegin(OptGuard::OffsetWorld, natives::GET_OFFSET_FROM_ENTITY_IN_WORLD) &&
+        optGuardBegin(OptGuard::DrawLight, natives::DRAW_LIGHT_WITH_RANGE)) {
         float roofZ = 1.25f, halfW = 0.45f;
         getSafeRoofOffset(&roofZ, &halfW);
         const float z = roofZ + g_cfg.strobe_height_offset;
@@ -425,10 +523,10 @@ void applyStrobeFrame(const Vehicle& veh, float dt, bool active) {
             }
             const Vector3 lpos = invoke<Vector3>(natives::GET_OFFSET_FROM_ENTITY_IN_WORLD, veh,
                                                  Vector3{xOff, 0.05f, z, 0.0f});
-            lightGuardOk(LightGuard::OffsetWorld);
+            optGuardOk(OptGuard::OffsetWorld);
             invoke<void>(natives::DRAW_LIGHT_WITH_RANGE, lpos, r1, g1, b1,
                          g_cfg.strobe_range, g_cfg.strobe_intensity);
-            lightGuardOk(LightGuard::DrawLight);
+            optGuardOk(OptGuard::DrawLight);
         }
         if (rightOn) {
             float xOff = halfW;
@@ -437,10 +535,10 @@ void applyStrobeFrame(const Vehicle& veh, float dt, bool active) {
             }
             const Vector3 rpos = invoke<Vector3>(natives::GET_OFFSET_FROM_ENTITY_IN_WORLD, veh,
                                                  Vector3{xOff, 0.05f, z, 0.0f});
-            lightGuardOk(LightGuard::OffsetWorld);
+            optGuardOk(OptGuard::OffsetWorld);
             invoke<void>(natives::DRAW_LIGHT_WITH_RANGE, rpos, r2, g2, b2,
                          g_cfg.strobe_range, g_cfg.strobe_intensity);
-            lightGuardOk(LightGuard::DrawLight);
+            optGuardOk(OptGuard::DrawLight);
         }
     }
 
@@ -448,15 +546,15 @@ void applyStrobeFrame(const Vehicle& veh, float dt, bool active) {
         const bool fb = (leftOn && !rightOn);
         if (fb != g_prevFullbeamPhase) {
             g_prevFullbeamPhase = fb;
-            if (lightGuardBegin(LightGuard::Fullbeam, natives::SET_VEHICLE_FULLBEAM)) {
+            if (optGuardBegin(OptGuard::Fullbeam, natives::SET_VEHICLE_FULLBEAM)) {
                 invoke<void>(natives::SET_VEHICLE_FULLBEAM, veh, fb);
-                lightGuardOk(LightGuard::Fullbeam);
+                optGuardOk(OptGuard::Fullbeam);
             }
-            if (lightGuardBegin(LightGuard::Indicator, natives::SET_VEHICLE_INDICATOR_LIGHTS)) {
+            if (optGuardBegin(OptGuard::Indicator, natives::SET_VEHICLE_INDICATOR_LIGHTS)) {
                 // In GTA VI 1.0.2.1: turnSignal 0 = right, !=0 = left
                 invoke<void>(natives::SET_VEHICLE_INDICATOR_LIGHTS, veh, 1, leftOn);
                 invoke<void>(natives::SET_VEHICLE_INDICATOR_LIGHTS, veh, 0, rightOn);
-                lightGuardOk(LightGuard::Indicator);
+                optGuardOk(OptGuard::Indicator);
             }
             st.lightsCurrentlyOverridden = true;
         }
@@ -484,9 +582,14 @@ std::vector<MenuRow> buildMenuRows(const Vehicle& veh) {
     if (g_menuTab == 0) {
         // Tab 0: Roof Customisation -> Sirens & Lightbars
         rows.push_back({
-            "Install Native Siren (Horn Toggle)",
-            g_cachedHasNativeSiren ? "INSTALLED" : (g_cachedNativeSirenCount > 0 ? "PARTIAL" : "Install"),
+            "Install Siren + Roof Lightbar",
+            g_cachedHasNativeSiren ? "INSTALLED" : "Install",
             100, -1
+        });
+        rows.push_back({
+            "Install Unmarked Siren (No Bar)",
+            g_cachedHasNativeSiren ? "INSTALLED" : "Install",
+            110, -1
         });
 
         const auto& bars = vmods::discoverRoofLightbars();
@@ -519,7 +622,7 @@ std::vector<MenuRow> buildMenuRows(const Vehicle& veh) {
         rows.push_back({"Synth Siren Tone", synthToneName(g_cfg.synth_tone), 108, -1});
         rows.push_back({"Remove Siren & Roof Lightbar", "Reset", 109, -1});
     } else {
-        // Tab 1: Integrated SirenYield (Make Way)
+        // Tab 1: Integrated SirenYield (Make Way), Radio & Customs Shops
         rows.push_back({"SirenYield (Make Way)", g_cfg.yield_enabled ? "ON" : "OFF", 300, -1});
         rows.push_back({"HUD Status Line", g_cfg.yield_hud ? "ON" : "OFF", 301, -1});
 
@@ -545,6 +648,14 @@ std::vector<MenuRow> buildMenuRows(const Vehicle& veh) {
         std::snprintf(buf, sizeof(buf), "%d s", g_cfg.cross_stop_max_s);
         rows.push_back({"Cross Stop Max Wait", buf, 309, -1});
 
+        rows.push_back({"Keep Radio On w/ Siren", g_cfg.keep_radio_accessible ? "ON" : "OFF", 313, -1});
+        rows.push_back({"Duck Siren For Music", g_cfg.duck_siren_for_music ? "ON" : "OFF", 314, -1});
+        std::snprintf(buf, sizeof(buf), "%.0f%%", g_cfg.synth_music_volume * 100.0f);
+        rows.push_back({"Music Siren Volume", buf, 315, -1});
+        std::snprintf(buf, sizeof(buf), "%.0f%%", g_cfg.synth_volume * 100.0f);
+        rows.push_back({"Normal Siren Volume", buf, 316, -1});
+        rows.push_back({"Enable Vehicle Radio Now", "Turn On", 317, -1});
+
         rows.push_back({"Customs Shops Only Install", g_cfg.customs_only_install ? "ON" : "OFF", 311, -1});
         rows.push_back({"Save Current Spot as Customs", "Add", 312, -1});
         rows.push_back({"Debug Log to ViceHook.log", g_cfg.debug_log ? "ON" : "OFF", 310, -1});
@@ -557,7 +668,7 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
     // dir: 0 = Enter/A, -1 = Left, +1 = Right
     bool configDirty = false;
     switch (row.actionId) {
-        case 100: { // Install Native Siren
+        case 100: { // Install Siren + Roof Lightbar (visual bar + 3D strobes + horn siren)
             if (dir != 0) break;
             if (!veh.valid()) { showBanner("Get inside a vehicle first"); break; }
             if (g_cfg.customs_only_install && g_nearbyShop == nullptr) {
@@ -569,16 +680,53 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
             int added = vmods::installNativeSiren(veh, &had, &err);
             if (added < 0) {
                 showBanner(err ? err : "Failed to install siren");
-            } else {
-                // Leave strobeArmed false on native siren install so horn uses the pure
-                // game siren unless the user explicitly enables Roof Strobe Lights (Shift+J).
-                updateVehicleRoofStatus(veh, true);
-                if (added > 0) {
-                    showBanner("Native siren installed! Horn toggles siren");
-                } else {
-                    showBanner("Already has native siren (horn toggles it)");
+                break;
+            }
+            VehicleSirenState& st = getVehState(veh);
+            st.strobeArmed = true;              // visual 3D roof lights follow horn siren
+            st.previewUntil = g_clock + 2.8;    // immediate visual flash preview in Customs shop
+            bool barFitted = false;
+            const auto& bars = vmods::discoverRoofLightbars();
+            if (!bars.empty()) {
+                const auto& bar = bars[0];
+                if (vmods::installRoofLightbar(veh, bar.hash, bar.def, nullptr)) {
+                    bool exists = false;
+                    for (uint32_t fh : st.fittedRoofHashes) if (fh == bar.hash) exists = true;
+                    if (!exists) st.fittedRoofHashes.push_back(bar.hash);
+                    barFitted = true;
                 }
             }
+            if (g_cfg.keep_radio_accessible) {
+                enableVehicleRadio(veh);
+            }
+            updateVehicleRoofStatus(veh, true);
+            showBanner(barFitted
+                ? "Siren + Lightbar fitted! Horn toggles, lights flash"
+                : "Siren + Roof Strobes fitted! Horn toggles siren");
+            break;
+        }
+        case 110: { // Install Unmarked Siren (No physical bar mesh, visual 3D strobes armed)
+            if (dir != 0) break;
+            if (!veh.valid()) { showBanner("Get inside a vehicle first"); break; }
+            if (g_cfg.customs_only_install && g_nearbyShop == nullptr) {
+                showBanner("Drive into a Customs mod shop (not Pay 'n' Spray)");
+                break;
+            }
+            int had = 0;
+            const char* err = nullptr;
+            int added = vmods::installNativeSiren(veh, &had, &err);
+            if (added < 0) {
+                showBanner(err ? err : "Failed to install siren");
+                break;
+            }
+            VehicleSirenState& st = getVehState(veh);
+            st.strobeArmed = true;
+            st.previewUntil = g_clock + 2.5;
+            if (g_cfg.keep_radio_accessible) {
+                enableVehicleRadio(veh);
+            }
+            updateVehicleRoofStatus(veh, true);
+            showBanner("Unmarked siren + strobes ready! Horn toggles");
             break;
         }
         case 101: { // Toggle Roof Strobe Lights (manual)
@@ -627,7 +775,11 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
             VehicleSirenState& st = getVehState(veh);
             st.strobeForceOn = false;
             st.strobeArmed = false;
+            st.previewUntil = 0.0;
             clearVehicleLightOverrides(veh);
+            setNativeSirenMuted(veh, false);
+            if (g_lastMutedVeh == veh) g_lastMutedVeh = Vehicle{};
+            g_lastRadioDuckApplied = false;
             audio::setState(false, g_cfg.synth_tone, g_cfg.synth_volume);
             const char* err = nullptr;
             vmods::removeNativeSiren(veh, st.fittedRoofHashes, &err);
@@ -675,6 +827,28 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
             showBanner("Saved current spot as a Customs mod shop!");
             break;
         }
+        case 313: g_cfg.keep_radio_accessible = !g_cfg.keep_radio_accessible; configDirty = true; break;
+        case 314:
+            g_cfg.duck_siren_for_music = !g_cfg.duck_siren_for_music;
+            if (!g_cfg.duck_siren_for_music && g_lastMutedVeh.valid()) {
+                setNativeSirenMuted(g_lastMutedVeh, false);
+                g_lastMutedVeh = Vehicle{};
+            }
+            configDirty = true;
+            break;
+        case 315:
+            g_cfg.synth_music_volume += (dir == 0 ? 0.02f : 0.02f * static_cast<float>(dir));
+            g_cfg.clamp(); configDirty = true;
+            break;
+        case 316:
+            g_cfg.synth_volume += (dir == 0 ? 0.05f : 0.05f * static_cast<float>(dir));
+            g_cfg.clamp(); configDirty = true;
+            break;
+        case 317:
+            if (dir != 0) break;
+            enableVehicleRadio(veh);
+            showBanner("Vehicle radio enabled!");
+            break;
         default:
             if (row.barIdx >= 0 && dir == 0) {
                 if (!veh.valid()) { showBanner("Get inside a vehicle first"); break; }
@@ -690,6 +864,11 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
                     int had = 0;
                     vmods::installNativeSiren(veh, &had, nullptr);
                     VehicleSirenState& st = getVehState(veh);
+                    st.strobeArmed = true;
+                    st.previewUntil = g_clock + 2.8;
+                    if (g_cfg.keep_radio_accessible) {
+                        enableVehicleRadio(veh);
+                    }
                     if (barOk) {
                         bool exists = false;
                         for (uint32_t fh : st.fittedRoofHashes) if (fh == bar.hash) exists = true;
@@ -700,7 +879,7 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
                         }
                         showBanner(std::string("Fitted ") + bar.label + " + Siren (Horn/Shift+J)");
                     } else {
-                        showBanner(err ? err : "Roofbar refused; native siren fitted");
+                        showBanner(err ? err : "Roofbar refused; native siren + strobes ready");
                     }
                     updateVehicleRoofStatus(veh, true);
                 }
@@ -783,8 +962,8 @@ void drawMenu(const Vehicle& veh, const std::vector<MenuRow>& rows) {
 
     // Footer hints
     g_vh.drawRect(x, ry, w, footerH, 0x080D1AF5u);
-    g_vh.drawText("Up/Down: Select   Left/Right: Adjust   Enter: Apply", x + 0.010f, ry + 0.007f, 0.012f, 0x8BA4CCFFu, 0);
-    g_vh.drawText("Q/Tab: Switch Tab   F8/Esc: Close   Ctrl+J: Yield", x + 0.010f, ry + 0.024f, 0.012f, 0x8BA4CCFFu, 0);
+    g_vh.drawText("Arrows/D-pad/Stick: Select   L/R: Adjust   Enter/X/A: Apply", x + 0.010f, ry + 0.007f, 0.0115f, 0x8BA4CCFFu, 0);
+    g_vh.drawText("Q/Tab/L1/R1: Tab   F8/Esc/O/B: Close   Ctrl+J: Yield", x + 0.010f, ry + 0.024f, 0.0115f, 0x8BA4CCFFu, 0);
 }
 
 void drawHud(const Vehicle& veh, bool sirenActive) {
@@ -826,30 +1005,72 @@ void drawHud(const Vehicle& veh, bool sirenActive) {
 }
 
 void processPadInput() {
-    if (!g_vh.getPadState) return;
-    VhPad pad{};
-    if (!g_vh.getPadState(&pad)) {
+    VhPad merged{};
+    bool anyPad = false;
+
+    if (g_vh.getPadState) {
+        VhPad vhPad{};
+        if (g_vh.getPadState(&vhPad)) {
+            merged.buttons |= vhPad.buttons;
+            if (std::abs(vhPad.thumbLX) > std::abs(merged.thumbLX)) merged.thumbLX = vhPad.thumbLX;
+            if (std::abs(vhPad.thumbLY) > std::abs(merged.thumbLY)) merged.thumbLY = vhPad.thumbLY;
+            anyPad = true;
+        }
+    }
+
+    VhPad hid{};
+    if (hidpad::getState(&hid)) {
+        merged.buttons |= hid.buttons;
+        if (std::abs(hid.thumbLX) > std::abs(merged.thumbLX)) merged.thumbLX = hid.thumbLX;
+        if (std::abs(hid.thumbLY) > std::abs(merged.thumbLY)) merged.thumbLY = hid.thumbLY;
+        anyPad = true;
+    }
+
+    if (!anyPad) {
         g_prevPadButtons = 0;
+        g_padRepeatDir = 0;
         return;
     }
-    const WORD pressed = static_cast<WORD>(pad.buttons & ~g_prevPadButtons);
-    g_prevPadButtons = pad.buttons;
 
-    // RB + D-pad Down opens/closes the Roof Siren Mod Shop menu
-    if ((pad.buttons & kPadRB) && (pressed & kPadDpadDown)) {
+    const WORD pressed = static_cast<WORD>(merged.buttons & ~g_prevPadButtons);
+    g_prevPadButtons = merged.buttons;
+
+    // RB/R1 + D-pad Down opens/closes the Roof Siren Mod Shop menu
+    if ((merged.buttons & kPadRB) && (pressed & kPadDpadDown)) {
         g_keyMenu.store(true, std::memory_order_relaxed);
         return;
     }
-    if (!g_menuOpen) return;
+    if (!g_menuOpen) {
+        g_padRepeatDir = 0;
+        return;
+    }
 
-    if (pressed & kPadDpadUp)    g_keyUp.store(true, std::memory_order_relaxed);
-    if (pressed & kPadDpadDown)  g_keyDown.store(true, std::memory_order_relaxed);
-    if (pressed & kPadDpadLeft)  g_keyLeft.store(true, std::memory_order_relaxed);
-    if (pressed & kPadDpadRight) g_keyRight.store(true, std::memory_order_relaxed);
-    if (pressed & kPadA)         g_keyEnter.store(true, std::memory_order_relaxed);
-    if (pressed & kPadB)         g_keyBack.store(true, std::memory_order_relaxed);
-    if (pressed & kPadLB)        g_keyTabPrev.store(true, std::memory_order_relaxed);
-    if (pressed & kPadRB)        g_keyTabNext.store(true, std::memory_order_relaxed);
+    // D-pad / Left-stick hold-to-repeat navigation
+    constexpr SHORT kStickDead = 16000;
+    int heldDir = 0;
+    if ((merged.buttons & kPadDpadUp) || merged.thumbLY > kStickDead) heldDir = 1;
+    else if ((merged.buttons & kPadDpadDown) || merged.thumbLY < -kStickDead) heldDir = 2;
+    else if ((merged.buttons & kPadDpadLeft) || merged.thumbLX < -kStickDead) heldDir = 3;
+    else if ((merged.buttons & kPadDpadRight) || merged.thumbLX > kStickDead) heldDir = 4;
+
+    if (heldDir != 0) {
+        if (heldDir != g_padRepeatDir || g_clock >= g_padNextRepeatAt) {
+            const bool first = (heldDir != g_padRepeatDir);
+            g_padRepeatDir = heldDir;
+            g_padNextRepeatAt = g_clock + (first ? 0.36 : 0.11);
+            if (heldDir == 1) g_keyUp.store(true, std::memory_order_relaxed);
+            else if (heldDir == 2) g_keyDown.store(true, std::memory_order_relaxed);
+            else if (heldDir == 3) g_keyLeft.store(true, std::memory_order_relaxed);
+            else if (heldDir == 4) g_keyRight.store(true, std::memory_order_relaxed);
+        }
+    } else {
+        g_padRepeatDir = 0;
+    }
+
+    if (pressed & kPadA)  g_keyEnter.store(true, std::memory_order_relaxed);
+    if (pressed & kPadB)  g_keyBack.store(true, std::memory_order_relaxed);
+    if (pressed & kPadLB) g_keyTabPrev.store(true, std::memory_order_relaxed);
+    if (pressed & kPadRB) g_keyTabNext.store(true, std::memory_order_relaxed);
 }
 
 void scriptMain() {
@@ -858,13 +1079,15 @@ void scriptMain() {
     saveConfig(g_cfg, g_iniPath); // ensure default INI exists for easy editing
     loadExtraShops();
     yield::initGuards(g_iniPath);
-    initLightGuards();
+    initOptGuards();
+    input_block::install();
+    hidpad::start();
 
     if (g_vh.keyboardHandlerRegister) {
         g_vh.keyboardHandlerRegister(onKeyboard);
     }
 
-    logf("[SirenMod] loaded v1.0.2 (game=%u, supported1021=%d, F8=Roof Sirens, Ctrl+J=SirenYield, Shift+J=Strobe)",
+    logf("[SirenMod] loaded v1.1.0 (game=%u, supported1021=%d, F8/R1+Down=Roof Sirens, Ctrl+J=SirenYield, Shift+J=Strobe)",
          g_vh.getGameVersion ? g_vh.getGameVersion() : 0u,
          vmods::isSupportedBuild() ? 1 : 0);
 
@@ -927,6 +1150,7 @@ void scriptMain() {
         bool nativeAudioOn = false;
         bool manualStrobeOn = false;
         bool strobeArmed = false;
+        bool previewActive = false;
 
         if (veh.valid()) {
             if (g_vh.nativeExists(natives::IS_VEHICLE_SIREN_ON)) {
@@ -939,21 +1163,75 @@ void scriptMain() {
             if (it != g_vehStates.end()) {
                 manualStrobeOn = it->second.strobeForceOn;
                 strobeArmed = it->second.strobeArmed;
+                previewActive = (g_clock < it->second.previewUntil);
             }
         }
 
         const bool anySirenOn = nativeSirenOn || manualStrobeOn;
-        const bool drawStrobe = manualStrobeOn || (nativeSirenOn && strobeArmed);
+        const bool drawStrobe = manualStrobeOn || previewActive || (nativeSirenOn && strobeArmed);
 
         // Apply 3D dynamic roof lights & wig-wag headlights
         applyStrobeFrame(veh, dt, drawStrobe);
 
-        // Synth audio fallback ONLY when strobe is on AND game has no native siren audio playing
-        const bool wantSynth = g_cfg.synth_audio_fallback && manualStrobeOn && !nativeAudioOn && !g_menuOpen;
+        // Radio keep-alive + siren music ducking (checked every 0.35s)
+        if (veh.valid() && g_clock >= g_nextRadioCheckAt) {
+            g_nextRadioCheckAt = g_clock + 0.35;
+            const bool radioNowOn = queryIsRadioMusicPlaying();
+            if (!anySirenOn) {
+                g_wasMusicOnBeforeSiren = radioNowOn;
+                g_musicPlaying = radioNowOn;
+            } else {
+                if (!g_prevAnySirenOn && g_cfg.keep_radio_accessible && g_wasMusicOnBeforeSiren && !radioNowOn) {
+                    enableVehicleRadio(veh);
+                    g_musicPlaying = true;
+                } else {
+                    g_musicPlaying = radioNowOn;
+                }
+            }
+            g_prevAnySirenOn = anySirenOn;
+        } else if (!veh.valid()) {
+            g_musicPlaying = false;
+            g_wasMusicOnBeforeSiren = false;
+            g_prevAnySirenOn = false;
+        }
+
+        // Duck native siren when music is playing so the music stays clear
+        const bool wantDuckNative = anySirenOn && g_cfg.duck_siren_for_music && g_musicPlaying && veh.valid();
+        if (wantDuckNative != g_lastRadioDuckApplied || (g_lastMutedVeh.valid() && g_lastMutedVeh != veh)) {
+            if (g_lastMutedVeh.valid() && g_lastMutedVeh != veh) {
+                setNativeSirenMuted(g_lastMutedVeh, false);
+                g_lastMutedVeh = Vehicle{};
+            }
+            if (veh.valid()) {
+                setNativeSirenMuted(veh, wantDuckNative);
+                if (wantDuckNative) {
+                    g_lastMutedVeh = veh;
+                    if (optGuardBegin(OptGuard::RadioSetVolume, natives::SET_ENTITY_RADIO_VOLUME)) {
+                        invoke<bool>(natives::SET_ENTITY_RADIO_VOLUME, veh, 1.0f, true);
+                        optGuardOk(OptGuard::RadioSetVolume);
+                    }
+                } else {
+                    g_lastMutedVeh = Vehicle{};
+                }
+            }
+            g_lastRadioDuckApplied = wantDuckNative;
+        }
+
+        // Synth siren audio:
+        //   - When music is playing & ducking is ON: play quiet SynthMusicVolume (or 0% = silent).
+        //   - Otherwise play normal SynthVolume ONLY when strobe is on AND native audio is not playing.
+        const bool wantQuietDuckSynth = wantDuckNative && g_cfg.synth_music_volume > 0.005f && !g_menuOpen;
+        const bool wantNormalSynth = g_cfg.synth_audio_fallback && manualStrobeOn && !nativeAudioOn &&
+                                     !(g_cfg.duck_siren_for_music && g_musicPlaying) && !g_menuOpen;
+        const bool wantSynth = wantQuietDuckSynth || wantNormalSynth;
+        const float activeSynthVol = wantQuietDuckSynth ? g_cfg.synth_music_volume : g_cfg.synth_volume;
         if (wantSynth) {
             audio::start();
         }
-        audio::setState(wantSynth, g_cfg.synth_tone, g_cfg.synth_volume);
+        audio::setState(wantSynth, g_cfg.synth_tone, activeSynthVol);
+
+        // Keep arrow/Enter/Backspace/Tab/Esc/F8 keys blocked from vodka.exe while menu is open
+        input_block::setMenuBlocking(g_menuOpen);
 
         // Integrated SirenYield (paused when parked in a mod shop or browsing the menu)
         const bool pausedInShop = g_menuOpen ||
@@ -1026,8 +1304,13 @@ void scriptMain() {
     if (g_lastOverrideVeh.valid()) {
         clearVehicleLightOverrides(g_lastOverrideVeh);
     }
+    if (g_lastMutedVeh.valid()) {
+        setNativeSirenMuted(g_lastMutedVeh, false);
+    }
     yield::releaseAll(g_cfg);
     audio::stop();
+    hidpad::stop();
+    input_block::remove();
     if (g_vh.keyboardHandlerUnregister) {
         g_vh.keyboardHandlerUnregister(onKeyboard);
     }
@@ -1051,6 +1334,8 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID lpReserved) {
             if (lpReserved == nullptr) {
                 // Dynamic unload / hot reload: clean up cleanly without risking exit deadlock
                 sm::audio::stop();
+                sm::hidpad::stop();
+                sm::input_block::remove();
                 if (sm::g_vh.keyboardHandlerUnregister) {
                     sm::g_vh.keyboardHandlerUnregister(sm::onKeyboard);
                 }

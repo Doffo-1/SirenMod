@@ -14,9 +14,11 @@ cl.exe /nologo /O2 /LD /std:c++20 /EHsc /MT /W3 /D_CRT_SECURE_NO_WARNINGS ^
   "%SRCDIR%vmods.cpp" ^
   "%SRCDIR%siren_yield.cpp" ^
   "%SRCDIR%siren_audio.cpp" ^
+  "%SRCDIR%dualsense_hid.cpp" ^
+  "%SRCDIR%input_block.cpp" ^
   /Fe:"%OUTDIR%\SirenMod.asi" ^
   /Fo:"%SRCDIR%build\\" ^
-  /link /SUBSYSTEM:WINDOWS winmm.lib user32.lib
+  /link /SUBSYSTEM:WINDOWS winmm.lib user32.lib hid.lib setupapi.lib
 
 if errorlevel 1 exit /b 1
 
@@ -25,9 +27,11 @@ cl.exe /nologo /O2 /std:c++20 /EHsc /MT /W3 /D_CRT_SECURE_NO_WARNINGS ^
   "%SRCDIR%tests\self_test.cpp" ^
   "%SRCDIR%siren_yield.cpp" ^
   "%SRCDIR%siren_audio.cpp" ^
+  "%SRCDIR%dualsense_hid.cpp" ^
+  "%SRCDIR%input_block.cpp" ^
   /Fe:"%SRCDIR%build\self_test.exe" ^
   /Fo:"%SRCDIR%build\\" ^
-  /link winmm.lib user32.lib
+  /link winmm.lib user32.lib hid.lib setupapi.lib
 
 if errorlevel 1 exit /b 1
 echo.

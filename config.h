@@ -56,10 +56,13 @@ struct Config {
     float strobe_intensity = 2.8f;     // light brightness
     float strobe_height_offset = 0.16f;// extra metres above roof max.z
 
-    // Audio fallback (only plays when vehicle does NOT already have native game siren audio)
+    // Audio fallback & radio music ducking
     bool synth_audio_fallback = true;
+    bool keep_radio_accessible = true; // Keep car radio available/on when siren is installed/active
+    bool duck_siren_for_music = true;  // Quiet siren while radio music is playing so music stays clear
     int synth_tone = static_cast<int>(SynthTone::Wail);
-    float synth_volume = 0.22f;        // 0.0 .. 1.0
+    float synth_volume = 0.22f;        // Normal synth siren volume (0.0 .. 0.8)
+    float synth_music_volume = 0.06f;  // Quiet ducked siren volume while music is playing (0.0 = silent)
 
     // Mod Shop integration
     bool modshop_prompt = true;        // Show "[F8] Roof Sirens" hint at Customs mod shops only (not Pay 'n' Spray)
@@ -117,6 +120,7 @@ struct Config {
         strobe_intensity = clampf(strobe_intensity, 0.3f, 8.0f);
         strobe_height_offset = clampf(strobe_height_offset, -0.5f, 1.5f);
         synth_volume = clampf(synth_volume, 0.0f, 0.8f);
+        synth_music_volume = clampf(synth_music_volume, 0.0f, 0.4f);
         modshop_radius_m = clampf(modshop_radius_m, 10.0f, 60.0f);
 
         scan_interval_s = clampf(scan_interval_s, 0.15f, 2.0f);
@@ -223,8 +227,11 @@ inline void loadConfig(Config& cfg, const std::string& path) {
     cfg.strobe_height_offset = ini_detail::readFloat(p, "Lights", "HeightOffsetM", cfg.strobe_height_offset);
 
     cfg.synth_audio_fallback = ini_detail::readBool(p, "Audio", "SynthFallback", cfg.synth_audio_fallback);
+    cfg.keep_radio_accessible = ini_detail::readBool(p, "Audio", "KeepRadioAccessible", cfg.keep_radio_accessible);
+    cfg.duck_siren_for_music = ini_detail::readBool(p, "Audio", "DuckSirenForMusic", cfg.duck_siren_for_music);
     cfg.synth_tone = ini_detail::readInt(p, "Audio", "SynthTone", cfg.synth_tone);
     cfg.synth_volume = ini_detail::readFloat(p, "Audio", "SynthVolume", cfg.synth_volume);
+    cfg.synth_music_volume = ini_detail::readFloat(p, "Audio", "SynthMusicVolume", cfg.synth_music_volume);
 
     cfg.modshop_prompt = ini_detail::readBool(p, "ModShop", "ShowPrompt", cfg.modshop_prompt);
     cfg.customs_only_install = ini_detail::readBool(p, "ModShop", "CustomsOnlyInstall", cfg.customs_only_install);
@@ -264,8 +271,11 @@ inline void saveConfig(const Config& cfg, const std::string& path) {
     ini_detail::writeFloat(p, "Lights", "HeightOffsetM", cfg.strobe_height_offset);
 
     ini_detail::writeBool(p, "Audio", "SynthFallback", cfg.synth_audio_fallback);
+    ini_detail::writeBool(p, "Audio", "KeepRadioAccessible", cfg.keep_radio_accessible);
+    ini_detail::writeBool(p, "Audio", "DuckSirenForMusic", cfg.duck_siren_for_music);
     ini_detail::writeInt(p, "Audio", "SynthTone", cfg.synth_tone);
     ini_detail::writeFloat(p, "Audio", "SynthVolume", cfg.synth_volume);
+    ini_detail::writeFloat(p, "Audio", "SynthMusicVolume", cfg.synth_music_volume);
 
     ini_detail::writeBool(p, "ModShop", "ShowPrompt", cfg.modshop_prompt);
     ini_detail::writeBool(p, "ModShop", "CustomsOnlyInstall", cfg.customs_only_install);
