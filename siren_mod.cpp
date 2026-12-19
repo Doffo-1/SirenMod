@@ -279,6 +279,8 @@ bool g_policeIgnoreApplied = false;
 Ped g_lastIgnoredPed{};
 Vehicle g_verifyRemoveVeh{};
 double g_verifyRemoveAt = 0.0;
+Vehicle g_radioRetryVeh{};
+double g_radioRetryAt = 0.0;
 
 void showBanner(const std::string& text, double seconds = 2.4) {
     g_bannerText = text;
@@ -344,11 +346,13 @@ void onKeyboard(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL wasDownBefore, BOOL isUp
 #endif
             g_keyBack.store(true, std::memory_order_relaxed); break;
         case 'Q':
+        case VK_PRIOR:
 #ifdef VK_GAMEPAD_LEFT_SHOULDER
         case VK_GAMEPAD_LEFT_SHOULDER:
 #endif
             g_keyTabPrev.store(true, std::memory_order_relaxed); break;
         case VK_TAB:
+        case VK_NEXT:
 #ifdef VK_GAMEPAD_RIGHT_SHOULDER
         case VK_GAMEPAD_RIGHT_SHOULDER:
 #endif
@@ -402,21 +406,31 @@ void setNativeSirenMuted(const Vehicle& veh, bool muted) {
     }
 }
 
+int queryRadioStationIndex() {
+    if (optGuardBegin(OptGuard::RadioStationIdx, natives::GET_PLAYER_RADIO_STATION_INDEX)) {
+        const int idx = invoke<int>(natives::GET_PLAYER_RADIO_STATION_INDEX);
+        optGuardOk(OptGuard::RadioStationIdx);
+        return idx;
+    }
+    return -1;
+}
+
 bool queryIsRadioMusicPlaying() {
     bool on = false;
     if (optGuardBegin(OptGuard::RadioIsOn, natives::GET_LOCAL_PLAYER_RADIO_IS_ON)) {
         on = invoke<bool>(natives::GET_LOCAL_PLAYER_RADIO_IS_ON);
         optGuardOk(OptGuard::RadioIsOn);
     }
-    if (!on && optGuardBegin(OptGuard::RadioStationIdx, natives::GET_PLAYER_RADIO_STATION_INDEX)) {
-        const int idx = invoke<int>(natives::GET_PLAYER_RADIO_STATION_INDEX);
-        optGuardOk(OptGuard::RadioStationIdx);
+    if (!on) {
+        const int idx = queryRadioStationIndex();
         if (idx >= 0 && idx < 255) on = true;
     }
     return on;
 }
 
-void enableVehicleRadio(const Vehicle& veh) {
+void enableVehicleRadio(const Vehicle& veh, const char* reason = "auto") {
+    const bool beforeOn = queryIsRadioMusicPlaying();
+    const int beforeSt = queryRadioStationIndex();
     if (optGuardBegin(OptGuard::RadioTurnPlayerOn, natives::TURN_PLAYER_RADIO_ON)) {
         invoke<bool>(natives::TURN_PLAYER_RADIO_ON, true);
         optGuardOk(OptGuard::RadioTurnPlayerOn);
@@ -429,6 +443,10 @@ void enableVehicleRadio(const Vehicle& veh) {
         invoke<bool>(natives::SET_ENTITY_RADIO_VOLUME, veh, 1.0f, true);
         optGuardOk(OptGuard::RadioSetVolume);
     }
+    const bool afterOn = queryIsRadioMusicPlaying();
+    const int afterSt = queryRadioStationIndex();
+    logf("[SirenMod] radio(%s): before(on=%d,st=%d) -> after(on=%d,st=%d)",
+         reason ? reason : "auto", beforeOn ? 1 : 0, beforeSt, afterOn ? 1 : 0, afterSt);
 }
 
 void getSafeRoofOffset(float* outRoofZ, float* outHalfWidth) {
@@ -439,17 +457,23 @@ void getSafeRoofOffset(float* outRoofZ, float* outHalfWidth) {
 }
 
 void removeLegacyModSlotRoofBars(const Vehicle& veh, VehicleSirenState& st) {
-    // Removes any old addPart-fitted cmn_siren_roofbar* mod items (which clip into the
-    // door/origin on non-police sports cars like the Elegy).
+    // Removes any old addPart-fitted cmn_siren_roofbar* / round_* mod items AND their
+    // resolved slot hashes (which clip into the door/origin on non-police sports cars
+    // and can remain stuck across restarts or older versions of SirenMod).
     static const char* kOldBars[] = {
-        "cmn_siren_roofbar1_01", "cmn_siren_roofbar1_02", "cmn_siren_roofbar1_03",
-        "cmn_siren_roofbar1_04", "cmn_siren_roofbar1_05", "cmn_siren_roofbar1_06",
+        "cmn_siren_roofbar1_01", "cmn_siren_roofbar1_02", "cmn_siren_roofbar1_02_tinted_rb",
+        "cmn_siren_roofbar1_03", "cmn_siren_roofbar1_04", "cmn_siren_roofbar1_05",
+        "cmn_siren_roofbar1_06", "cmn_siren_roofbar2_01", "cmn_siren_roofbar2_02",
+        "cmn_siren_roofbar2_03", "cmn_siren_roofbar2_04", "cmn_siren_roofbar3_01",
+        "cmn_siren_roofbar3_02", "cmn_siren_roof_round_01_am", "cmn_siren_roof_round_02_am",
+        "cmn_siren_roof_round_01_rb", "cmn_siren_roof_round_01_bl", "cmn_siren_roof_round_01_rd",
+        "cmn_siren_roof_round_02_rd", "cmn_siren_roof_round_02_bl", "cmn_siren_roof_round_02_rb",
     };
     for (const char* name : kOldBars) {
-        vmods::removeModItem(veh, joaat(name));
+        vmods::removeModItemAndSlot(veh, joaat(name));
     }
     for (uint32_t h : st.fittedRoofHashes) {
-        vmods::removeModItem(veh, h);
+        vmods::removeModItemAndSlot(veh, h);
     }
     st.fittedRoofHashes.clear();
 }
@@ -770,6 +794,12 @@ std::vector<MenuRow> buildMenuRows(const Vehicle& veh) {
             110, -1
         });
 
+        rows.push_back({
+            "Note: Lightbars won't fit non-police cars",
+            "Info",
+            115, -1
+        });
+
         const auto& bars = vmods::discoverRoofLightbars();
         for (size_t i = 0; i < bars.size(); ++i) {
             bool fitted = false;
@@ -880,7 +910,9 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
             st.strobeArmed = true;              // visual 3D roof lights follow horn siren
             st.previewUntil = g_clock + 2.8;    // immediate visual flash preview in Customs shop
             if (g_cfg.keep_radio_accessible) {
-                enableVehicleRadio(veh);
+                enableVehicleRadio(veh, "install");
+                g_radioRetryVeh = veh;
+                g_radioRetryAt = g_clock + 0.5;
             }
             updateVehicleRoofStatus(veh, true);
             showBanner("Siren + 3D Roof Strobes ready! Press Horn");
@@ -911,10 +943,17 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
             st.strobeArmed = true;
             st.previewUntil = g_clock + 2.5;
             if (g_cfg.keep_radio_accessible) {
-                enableVehicleRadio(veh);
+                enableVehicleRadio(veh, "install_unmarked");
+                g_radioRetryVeh = veh;
+                g_radioRetryAt = g_clock + 0.5;
             }
             updateVehicleRoofStatus(veh, true);
             showBanner("Unmarked siren + strobes ready! Horn toggles");
+            break;
+        }
+        case 115: { // Info note: physical lightbars won't work on non-police cars
+            if (dir != 0) break;
+            showBanner("Physical lightbars only fit police cars (use 3D Strobes on normal cars)", 4.0);
             break;
         }
         case 111: { // Bar Height (Z)
@@ -1079,8 +1118,8 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
             break;
         case 317:
             if (dir != 0) break;
-            enableVehicleRadio(veh);
-            showBanner("Vehicle radio enabled!");
+            enableVehicleRadio(veh, "manual");
+            showBanner("Vehicle radio enabled! (note: siren parts may mute radio in GTA VI)", 3.2);
             break;
         case 318:
             g_cfg.ignore_cops_in_siren_car = !g_cfg.ignore_cops_in_siren_car;
@@ -1116,13 +1155,15 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
                     st.strobeArmed = true;
                     st.previewUntil = g_clock + 2.8;
                     if (g_cfg.keep_radio_accessible) {
-                        enableVehicleRadio(veh);
+                        enableVehicleRadio(veh, "install_bar");
+                        g_radioRetryVeh = veh;
+                        g_radioRetryAt = g_clock + 0.5;
                     }
                     if (barOk) {
                         bool exists = false;
                         for (uint32_t fh : st.fittedRoofHashes) if (fh == bar.hash) exists = true;
                         if (!exists) st.fittedRoofHashes.push_back(bar.hash);
-                        showBanner(std::string("Fitted ") + bar.label + " (police slot)");
+                        showBanner(std::string("Warning: ") + bar.label + " only fits police cars (clips on others)", 3.6);
                     } else {
                         showBanner(err ? err : "Roofbar refused; siren + strobes ready");
                     }
@@ -1149,7 +1190,7 @@ void drawMenu(const Vehicle& veh, const std::vector<MenuRow>& rows) {
     }
 
     // Viewport window so long lists never overflow off-screen
-    constexpr int kMaxVisible = 14;
+    constexpr int kMaxVisible = 15;
     const int totalRows = static_cast<int>(rows.size());
     const int visCount = totalRows < kMaxVisible ? totalRows : kMaxVisible;
     int startIdx = 0;
@@ -1175,7 +1216,7 @@ void drawMenu(const Vehicle& veh, const std::vector<MenuRow>& rows) {
             fd.toast = g_bannerText;
         }
         fd.footer1 = "Arrows/D-pad/Stick: Select   L/R: Adjust   Enter/X/A: Apply";
-        fd.footer2 = "Q/Tab/L1/R1: Tab   F8/Esc/O/B: Close   Ctrl+J: Yield";
+        fd.footer2 = "PgUp/PgDn/Q/L1/R1: Tab   F8/Esc/O/B: Close   Ctrl+J: Yield";
         popup::show(fd);
         return;
     }
@@ -1358,7 +1399,7 @@ void scriptMain() {
         g_vh.keyboardHandlerRegister(onKeyboard);
     }
 
-    logf("[SirenMod] loaded v1.3.2 (game=%u, supported1021=%d, F8/R1+Down=Roof Sirens, Ctrl+J=SirenYield, Shift+J=Strobe, popup=%d)",
+    logf("[SirenMod] loaded v1.3.3 (game=%u, supported1021=%d, F8/R1+Down=Roof Sirens, Ctrl+J=SirenYield, Shift+J=Strobe, popup=%d)",
          g_vh.getGameVersion ? g_vh.getGameVersion() : 0u,
          vmods::isSupportedBuild() ? 1 : 0,
          g_cfg.use_native_popup ? 1 : 0);
@@ -1483,6 +1524,15 @@ void scriptMain() {
         // Apply 3D dynamic roof lights & wig-wag headlights
         applyStrobeFrame(veh, dt, drawStrobe);
 
+        // Deferred radio retry after siren install or activation
+        if (g_radioRetryVeh.valid() && g_clock >= g_radioRetryAt) {
+            if (veh == g_radioRetryVeh && g_cfg.keep_radio_accessible && !queryIsRadioMusicPlaying()) {
+                enableVehicleRadio(veh, "retry");
+            }
+            g_radioRetryVeh = Vehicle{};
+            g_radioRetryAt = 0.0;
+        }
+
         // Radio keep-alive + siren music ducking (checked every 0.35s)
         if (veh.valid() && g_clock >= g_nextRadioCheckAt) {
             g_nextRadioCheckAt = g_clock + 0.35;
@@ -1492,8 +1542,10 @@ void scriptMain() {
                 g_musicPlaying = radioNowOn;
             } else {
                 if (!g_prevAnySirenOn && g_cfg.keep_radio_accessible && g_wasMusicOnBeforeSiren && !radioNowOn) {
-                    enableVehicleRadio(veh);
-                    g_musicPlaying = true;
+                    enableVehicleRadio(veh, "siren_on");
+                    g_radioRetryVeh = veh;
+                    g_radioRetryAt = g_clock + 0.5;
+                    g_musicPlaying = queryIsRadioMusicPlaying();
                 } else {
                     g_musicPlaying = radioNowOn;
                 }

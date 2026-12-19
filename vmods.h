@@ -34,6 +34,9 @@ struct RoofLightbarOption {
 // Fitting these via addPart gives any vehicle or bike a real native horn-toggled siren.
 constexpr uint32_t kSirenParts[4] = {0x4FD248B1u, 0xE98F6CA0u, 0xECEABCD5u, 0x8B99F1D5u};
 
+// Verified GTA VI 1.0.2.1 slot hashes for kSirenParts (from GET_VEHICLE_MOD_ITEM_SLOT).
+constexpr uint32_t kSirenSlots[4] = {0x6E24E5B7u, 0x6BB95519u, 0x2964C66Au, 0xA239AC32u};
+
 bool isSupportedBuild();
 bool inspect(const Vehicle& veh, Info* out);
 bool readParts(const Info& info, std::vector<Part>* out);
@@ -59,5 +62,11 @@ bool installRoofLightbar(const Vehicle& veh, uint32_t hash, uint64_t def, const 
 
 // Removes a specific mod item hash from the vehicle.
 bool removeModItem(const Vehicle& veh, uint32_t hash);
+
+// Removes a mod item hash AND its resolved slot hash (GET_VEHICLE_MOD_ITEM_SLOT).
+bool removeModItemAndSlot(const Vehicle& veh, uint32_t hash);
+
+// Returns true if hash is one of the 4 siren parts or a known cmn_siren_* lightbar/beacon.
+bool isSirenOrLightbarHash(uint32_t hash);
 
 }  // namespace sm::vmods

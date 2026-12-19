@@ -448,6 +448,41 @@ bool removeModItem(const Vehicle& veh, uint32_t hash) {
     return ok;
 }
 
+bool removeModItemAndSlot(const Vehicle& veh, uint32_t hash) {
+    if (!veh.valid() || !hash) return false;
+    bool any = removeModItem(veh, hash);
+    if (g_vh.nativeExists(natives::GET_VEHICLE_MOD_ITEM_SLOT)) {
+        const uint32_t slot = invoke<uint32_t>(natives::GET_VEHICLE_MOD_ITEM_SLOT, hash);
+        if (slot != 0 && slot != 0xFFFFFFFFu && slot != hash) {
+            logf("[SirenMod] vmods: removing slot 0x%08X (for part 0x%08X)", slot, hash);
+            if (removeModItem(veh, slot)) any = true;
+        }
+    }
+    return any;
+}
+
+bool isSirenOrLightbarHash(uint32_t hash) {
+    if (!hash) return false;
+    for (uint32_t h : kSirenParts) {
+        if (h == hash) return true;
+    }
+    static const char* kLightbarNames[] = {
+        "cmn_siren_roofbar1_01", "cmn_siren_roofbar1_02", "cmn_siren_roofbar1_02_tinted_rb",
+        "cmn_siren_roofbar1_03", "cmn_siren_roofbar1_04", "cmn_siren_roofbar1_05",
+        "cmn_siren_roofbar1_06", "cmn_siren_roofbar2_01", "cmn_siren_roofbar2_02",
+        "cmn_siren_roofbar2_03", "cmn_siren_roofbar2_04", "cmn_siren_roofbar3_01",
+        "cmn_siren_roofbar3_02", "cmn_siren_roof_round_01_am", "cmn_siren_roof_round_02_am",
+        "cmn_siren_roof_round_01_rb", "cmn_siren_roof_round_01_bl", "cmn_siren_roof_round_01_rd",
+        "cmn_siren_roof_round_02_rd", "cmn_siren_roof_round_02_bl", "cmn_siren_roof_round_02_rb",
+        "cmn_siren_roof_round_01_sml_x1", "cmn_siren_roof_round_01_med_x1",
+        "cmn_siren_roof_round_02a_am_x1",
+    };
+    for (const char* name : kLightbarNames) {
+        if (joaat(name) == hash) return true;
+    }
+    return false;
+}
+
 int removeNativeSiren(const Vehicle& veh, const std::vector<uint32_t>& extraHashes, const char** errOut) {
     if (errOut) *errOut = nullptr;
     if (!veh.valid()) {
@@ -465,28 +500,30 @@ int removeNativeSiren(const Vehicle& veh, const std::vector<uint32_t>& extraHash
     }
 
     int calls = 0;
-    const bool hasSlotNative = g_vh.nativeExists(natives::GET_VEHICLE_MOD_ITEM_SLOT);
+    // 1. Remove the 4 core siren parts + their resolved slot hashes.
     for (uint32_t h : kSirenParts) {
-        if (removeModItem(veh, h)) ++calls;
-        if (hasSlotNative) {
-            const uint32_t slot = invoke<uint32_t>(natives::GET_VEHICLE_MOD_ITEM_SLOT, h);
-            if (slot != 0 && slot != 0xFFFFFFFFu && slot != h) {
-                logf("[SirenMod] vmods: removing siren slot 0x%08X (for part 0x%08X)", slot, h);
-                if (removeModItem(veh, slot)) ++calls;
+        if (removeModItemAndSlot(veh, h)) ++calls;
+    }
+    // 2. Also remove the 4 verified 1.0.2.1 siren slot hashes directly (fallback for older versions/saves).
+    for (uint32_t slot : kSirenSlots) {
+        if (removeModItem(veh, slot)) ++calls;
+    }
+    // 3. Scan the vehicle's live mod parts list to catch any siren/roofbar left over from an older version.
+    Info info{};
+    std::vector<Part> now;
+    if (inspect(veh, &info) && info.compC1E && readParts(info, &now)) {
+        for (const auto& p : now) {
+            if (isSirenOrLightbarHash(p.hash)) {
+                logf("[SirenMod] vmods: removing live siren/lightbar part 0x%08X", p.hash);
+                if (removeModItemAndSlot(veh, p.hash)) ++calls;
             }
         }
     }
-    // Also remove known siren/roofbar slot hashes if any remain
+    // 4. Known slot names & caller-supplied extra hashes (including their resolved slots).
     removeModItem(veh, joaat("siren"));
     removeModItem(veh, joaat("lights_roof"));
     for (uint32_t h : extraHashes) {
-        if (removeModItem(veh, h)) ++calls;
-        if (hasSlotNative) {
-            const uint32_t slot = invoke<uint32_t>(natives::GET_VEHICLE_MOD_ITEM_SLOT, h);
-            if (slot != 0 && slot != 0xFFFFFFFFu && slot != h) {
-                removeModItem(veh, slot);
-            }
-        }
+        if (removeModItemAndSlot(veh, h)) ++calls;
     }
 
     int remaining = 0;

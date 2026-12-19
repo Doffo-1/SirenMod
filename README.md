@@ -1,4 +1,4 @@
-# SirenMod.asi v1.3.2 — Roof Customisation Sirens & Integrated SirenYield
+# SirenMod.asi v1.3.3 — Roof Customisation Sirens & Integrated SirenYield
 
 A native x64 `.asi` mod for **GTA VI Xbox Series `1.0.2.1`** running on **VODKA** (`ViceHook 0.3.2` / newer `ViceHook` / `VISE`).
 
@@ -13,6 +13,13 @@ Additional thanks to the open-source GTA VI modding community whose docs and SDK
 - [ViceHook](https://github.com/0x000NULL/vicehook) — `.asi` script hook & native ABI
 - [VISE](https://github.com/letilav0/VISE) — verified `1.0.2.1` native hashes & RE documentation
 - [Kerosene](https://github.com/ACDevkit/Kerosene) — vehicle mod component & siren part research
+
+## What's New in v1.3.3
+
+- **Explicit non-police lightbar note**: added a visible `Note: Lightbars won't fit non-police cars` row inside the **Roof Sirens** tab plus a warning toast when fitting a `Police Slot:` lightbar. *(Physical `cmn_siren_roofbar*` mod-slot lightbars require a police vehicle's roof-lightbar bone; non-police cars clip them into the door/origin. Use **Install Siren + 3D Roof Strobes** for normal cars and sports cars.)*
+- **Stronger legacy siren & lightbar removal (`Remove Siren & Roof Lightbar`)**: now removes the 4 siren parts, the 4 hardcoded verified `1.0.2.1` siren slot hashes (`0x6E24E5B7`, `0x6BB95519`, `0x2964C66A`, `0xA239AC32`), dynamically resolved `GET_VEHICLE_MOD_ITEM_SLOT` hashes for all 21 known `cmn_siren_roofbar*` / `round_*` items, and scans the vehicle's live mod parts list to strip sirens/bars installed by older versions or previous sessions.
+- **Radio retry & diagnostics**: logs `radio(...): before -> after` states in `mods\ViceHook.log` and retries `TURN_PLAYER_RADIO_ON` / `TURN_ENTITY_RADIO_ON` / `SET_ENTITY_RADIO_VOLUME` 0.5 s after install or siren activation. *(Note: GTA VI may still hard-mute vehicle radios while the 4 native police siren parts are installed.)*
+- **Safe tab-switch keys**: added `PageUp` / `PageDown` alongside `Q` / `Tab` and `L1` / `R1` so keyboard users can switch tabs without opening GTA VI's `Tab` vehicle-controls wheel (`HEADLIGHTS / LOW BEAM`).
 
 ## What's New in v1.3.2
 
@@ -66,16 +73,16 @@ Additional thanks to the open-source GTA VI modding community whose docs and SDK
 | --- | --- | --- |
 | Open / close Roof Sirens menu | `F8` | `R1 / RB + D-pad Down` |
 | Navigate / adjust / apply | Arrows, `Enter`, `Esc` / `Backspace` | D-pad / Left Stick, `Cross / A`, `Circle / B` |
-| Switch tab (`Roof Sirens` / `Yield / Shops`) | `Q` or `Tab` | `L1 / R1` or `LB / RB` |
+| Switch tab (`Roof Sirens` / `Yield / Shops`) | `PgUp`/`PgDn`, `Q`, or `Tab` | `L1 / R1` or `LB / RB` |
 | Toggle SirenYield (Make Way) on/off | `Ctrl + J` | — |
 | Quick-toggle Roof Strobe on current vehicle | `Shift + J` | — |
 | Toggle native siren (once installed) | Horn | Horn |
 
 ## Installation
 
-Download **`SirenMod-v1.3.2.zip`** from **[Releases](https://github.com/Doffo-1/SirenMod/releases/latest)** (or `dist\SirenMod-v1.3.2.zip`) and extract it **directly into your VODKA `mods\` folder** (so `SirenMod.asi` sits at `vodka-win64\mods\SirenMod.asi`).
+Download **`SirenMod-v1.3.3.zip`** from **[Releases](https://github.com/Doffo-1/SirenMod/releases/latest)** (or `dist\SirenMod-v1.3.3.zip`) and extract it **directly into your VODKA `mods\` folder** (so `SirenMod.asi` sits at `vodka-win64\mods\SirenMod.asi`).
 1. Remove or disable any standalone `scripts\siren-yield.luau` if you had Make Way installed separately, so SirenYield doesn't run twice.
-2. Launch the game and check `mods\ViceHook.log` for `[SirenMod] loaded v1.3.2 ... popup=1`.
+2. Launch the game and check `mods\ViceHook.log` for `[SirenMod] loaded v1.3.3 ... popup=1`.
 3. Settings and crash-guard states are auto-saved to `mods\SirenMod.ini`.
 
 ## Build & Self-Test
