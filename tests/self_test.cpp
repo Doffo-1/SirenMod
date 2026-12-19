@@ -75,6 +75,14 @@ int main() {
         out.cross_stop = true;
         out.yield_enabled = false;
         out.keep_radio_accessible = false;
+        out.radio_friendly_siren = false;
+        out.siren_volume_pct = 55;
+        out.ui_opacity_pct = 75;
+        out.menu_key = VK_F7;
+        out.strobe_key = 'K';
+        out.yield_toggle_key = 'Y';
+        out.pad_menu_mod = 2;
+        out.pad_menu_btn = 5;
         out.duck_siren_for_music = true;
         out.synth_music_volume = 0.08f;
         out.bar_offset_z = 0.84f;
@@ -90,6 +98,14 @@ int main() {
         CHECK(in.cross_stop == true, "INI round-trip cross_stop");
         CHECK(in.yield_enabled == false, "INI round-trip yield_enabled");
         CHECK(in.keep_radio_accessible == false, "INI round-trip keep_radio_accessible");
+        CHECK(in.radio_friendly_siren == false, "INI round-trip radio_friendly_siren");
+        CHECK(in.siren_volume_pct == 55, "INI round-trip siren_volume_pct");
+        CHECK(in.ui_opacity_pct == 75, "INI round-trip ui_opacity_pct");
+        CHECK(in.menu_key == VK_F7, "INI round-trip menu_key");
+        CHECK(in.strobe_key == 'K', "INI round-trip strobe_key");
+        CHECK(in.yield_toggle_key == 'Y', "INI round-trip yield_toggle_key");
+        CHECK(in.pad_menu_mod == 2, "INI round-trip pad_menu_mod");
+        CHECK(in.pad_menu_btn == 5, "INI round-trip pad_menu_btn");
         CHECK(in.duck_siren_for_music == true, "INI round-trip duck_siren_for_music");
         CHECK(nearf(in.synth_music_volume, 0.08f), "INI round-trip synth_music_volume");
         CHECK(nearf(in.bar_offset_z, 0.84f), "INI round-trip bar_offset_z");
@@ -208,6 +224,13 @@ int main() {
         CHECK(!sm::input_block::isBlockedKey('W') && !sm::input_block::isBlockedKey('S') &&
               !sm::input_block::isBlockedKey('H'),
               "input_block leaves driving/horn keys (W/S/H) unblocked");
+        sm::input_block::setMenuKeyVk(VK_F11);
+        CHECK(sm::input_block::isBlockedKey(VK_F11), "input_block dynamically blocks custom menu key");
+        sm::input_block::setMenuKeyVk(VK_F8);
+        CHECK(sm::vkKeyName(VK_F8) == "F8" && sm::vkKeyName('J') == "J" && sm::vkKeyName(VK_HOME) == "Home",
+              "vkKeyName formats F-keys, letters, and Home");
+        CHECK(std::strcmp(sm::padModName(2), "L1 + R1") == 0 && std::strcmp(sm::padBtnName(0), "D-pad Down") == 0,
+              "padModName/padBtnName match expected labels");
     }
 
     if (g_failures == 0) {

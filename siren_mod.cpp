@@ -50,6 +50,8 @@ std::atomic<bool> g_keyTabNext{false};
 std::atomic<bool> g_keyYieldToggle{false};
 std::atomic<bool> g_keyStrobeToggle{false};
 std::atomic<bool> g_stopRequested{false};
+std::atomic<int> g_rebindTarget{0};     // 0=none, 1=menu, 2=strobe (Shift+), 3=yield (Ctrl+)
+std::atomic<int> g_rebindCapturedVk{0}; // >0 = captured VK, -1 = cancelled (Esc)
 
 // Verified GTA VI Customs / Vehicle Mod Shops ONLY (Pay 'n' Spray, paint/vinyl, body/repair shops excluded).
 struct ModShopLoc {
@@ -293,6 +295,28 @@ void showBanner(const std::string& text, double seconds = 2.4) {
 
 void onKeyboard(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL wasDownBefore, BOOL isUpNow) {
     if (isUpNow || wasDownBefore) return;
+    const int rebind = g_rebindTarget.load(std::memory_order_acquire);
+    if (rebind != 0) {
+        if (key == VK_ESCAPE) {
+            g_rebindCapturedVk.store(-1, std::memory_order_release);
+            return;
+        }
+        // Ignore bare modifier keys and reserved ViceHook keys (Insert reload, ` console).
+        switch (key) {
+            case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT:
+            case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL:
+            case VK_MENU: case VK_LMENU: case VK_RMENU:
+            case VK_INSERT: case VK_OEM_3:
+                return;
+            default:
+                break;
+        }
+        if (key >= 0x08 && key <= 0xFE) {
+            g_rebindCapturedVk.store(static_cast<int>(key), std::memory_order_release);
+        }
+        return;
+    }
+
     const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
     const bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
 
@@ -431,22 +455,25 @@ bool queryIsRadioMusicPlaying() {
 void enableVehicleRadio(const Vehicle& veh, const char* reason = "auto") {
     const bool beforeOn = queryIsRadioMusicPlaying();
     const int beforeSt = queryRadioStationIndex();
+    bool retP = false, retE = false, retV = false;
     if (optGuardBegin(OptGuard::RadioTurnPlayerOn, natives::TURN_PLAYER_RADIO_ON)) {
-        invoke<bool>(natives::TURN_PLAYER_RADIO_ON, true);
+        retP = invoke<bool>(natives::TURN_PLAYER_RADIO_ON, true);
         optGuardOk(OptGuard::RadioTurnPlayerOn);
     }
     if (veh.valid() && optGuardBegin(OptGuard::RadioTurnEntityOn, natives::TURN_ENTITY_RADIO_ON)) {
-        invoke<bool>(natives::TURN_ENTITY_RADIO_ON, veh, true);
+        retE = invoke<bool>(natives::TURN_ENTITY_RADIO_ON, veh, true);
         optGuardOk(OptGuard::RadioTurnEntityOn);
     }
     if (veh.valid() && optGuardBegin(OptGuard::RadioSetVolume, natives::SET_ENTITY_RADIO_VOLUME)) {
-        invoke<bool>(natives::SET_ENTITY_RADIO_VOLUME, veh, 1.0f, true);
+        retV = invoke<bool>(natives::SET_ENTITY_RADIO_VOLUME, veh, 1.0f, true);
         optGuardOk(OptGuard::RadioSetVolume);
     }
     const bool afterOn = queryIsRadioMusicPlaying();
     const int afterSt = queryRadioStationIndex();
-    logf("[SirenMod] radio(%s): before(on=%d,st=%d) -> after(on=%d,st=%d)",
-         reason ? reason : "auto", beforeOn ? 1 : 0, beforeSt, afterOn ? 1 : 0, afterSt);
+    logf("[SirenMod] radio(%s): before(on=%d,st=%d) ret(p=%d,e=%d,v=%d) -> after(on=%d,st=%d)",
+         reason ? reason : "auto", beforeOn ? 1 : 0, beforeSt,
+         retP ? 1 : 0, retE ? 1 : 0, retV ? 1 : 0,
+         afterOn ? 1 : 0, afterSt);
 }
 
 void getSafeRoofOffset(float* outRoofZ, float* outHalfWidth) {
@@ -784,19 +811,38 @@ std::vector<MenuRow> buildMenuRows(const Vehicle& veh) {
         if (it != g_vehStates.end()) st = &it->second;
     }
 
+    char buf[32];
     if (g_menuTab == 0) {
-        // Tab 0: Roof Customisation -> Sirens & Lightbars
+        // Tab 0: Simple — clean everyday controls
         rows.push_back({
-            "Install Siren + 3D Roof Strobes",
-            g_cachedHasNativeSiren ? "INSTALLED" : "Install",
+            "Siren",
+            g_cachedHasNativeSiren ? "ON (Remove)" : (g_cachedNativeSirenCount > 0 ? "PARTIAL (Rm)" : "OFF - Install"),
             100, -1
         });
+        if (g_cfg.siren_volume_pct <= 0) {
+            std::snprintf(buf, sizeof(buf), "0%% (Muted)");
+        } else {
+            std::snprintf(buf, sizeof(buf), "%d%%", g_cfg.siren_volume_pct);
+        }
+        rows.push_back({"Siren Volume", buf, 323, -1});
+        rows.push_back({"Radio-Friendly (Keep Music)", g_cfg.radio_friendly_siren ? "ON" : "OFF", 322, -1});
+
+        const bool strobeOn = st && st->strobeForceOn;
+        rows.push_back({"Roof Strobe Lights", strobeOn ? "ON" : "OFF", 101, -1});
+        rows.push_back({"Strobe Color", strobeColorName(g_cfg.strobe_color), 102, -1});
+        rows.push_back({"Make Way (SirenYield)", g_cfg.yield_enabled ? "ON" : "OFF", 300, -1});
+        rows.push_back({"Cops Ignore This Car", g_cfg.ignore_cops_in_siren_car ? "ON" : "OFF", 318, -1});
+
+        std::snprintf(buf, sizeof(buf), "%d%%", g_cfg.ui_opacity_pct);
+        rows.push_back({"UI Opacity", buf, 324, -1});
+        rows.push_back({"Reset Settings to Default", "Reset", 320, -1});
+    } else {
+        // Tab 1: Advanced — lightbar slots, offsets, patterns, synth audio, Yield tuning & shops
         rows.push_back({
-            "Install Unmarked Siren (No Bar)",
-            g_cachedHasNativeSiren ? "INSTALLED" : "Install",
+            g_cachedNativeSirenCount > 0 ? "Unmarked Siren (No Bar)" : "Install Unmarked Siren (No Bar)",
+            g_cachedHasNativeSiren ? "ON (Remove)" : (g_cachedNativeSirenCount > 0 ? "PARTIAL (Rm)" : "Install"),
             110, -1
         });
-
         rows.push_back({
             "Note: Lightbars won't fit non-police cars",
             "Info",
@@ -818,80 +864,108 @@ std::vector<MenuRow> buildMenuRows(const Vehicle& veh) {
             });
         }
 
-        char buf[32];
+        rows.push_back({"Remove Siren & Roof Lightbar", "Reset", 109, -1});
+
         std::snprintf(buf, sizeof(buf), "%+.2f m", g_cfg.bar_offset_z);
         rows.push_back({"Roof Light Height (Z)", buf, 111, -1});
         std::snprintf(buf, sizeof(buf), "%+.2f m", g_cfg.bar_offset_y);
         rows.push_back({"Roof Light Fwd / Back (Y)", buf, 112, -1});
         std::snprintf(buf, sizeof(buf), "%+.2f m", g_cfg.bar_offset_x);
         rows.push_back({"Roof Light Left / Right (X)", buf, 113, -1});
+        std::snprintf(buf, sizeof(buf), "%+.2f m", g_cfg.strobe_height_offset);
+        rows.push_back({"Glow Offset Above Bar", buf, 106, -1});
 
-        const bool strobeOn = st && st->strobeForceOn;
-        rows.push_back({"Roof Strobe Lights (Any Vehicle)", strobeOn ? "ON" : "OFF", 101, -1});
-        rows.push_back({"Strobe Color", strobeColorName(g_cfg.strobe_color), 102, -1});
         rows.push_back({"Strobe Pattern", strobePatternName(g_cfg.strobe_pattern), 103, -1});
         rows.push_back({"Headlight Wig-Wag & Indicators", g_cfg.strobe_headlights ? "ON" : "OFF", 104, -1});
         rows.push_back({"3D Dynamic Roof Glow", g_cfg.strobe_dynamic_lights ? "ON" : "OFF", 105, -1});
 
-        std::snprintf(buf, sizeof(buf), "%+.2f m", g_cfg.strobe_height_offset);
-        rows.push_back({"Glow Offset Above Bar", buf, 106, -1});
-
         rows.push_back({"Synth Audio Fallback", g_cfg.synth_audio_fallback ? "AUTO" : "OFF", 107, -1});
         rows.push_back({"Synth Siren Tone", synthToneName(g_cfg.synth_tone), 108, -1});
-        rows.push_back({"Remove Siren & Roof Lightbar", "Reset", 109, -1});
-    } else {
-        // Tab 1: Integrated SirenYield (Make Way), Radio & Customs Shops
-        rows.push_back({"SirenYield (Make Way)", g_cfg.yield_enabled ? "ON" : "OFF", 300, -1});
-        rows.push_back({"HUD Status Line", g_cfg.yield_hud ? "ON" : "OFF", 301, -1});
-
-        char buf[32];
-        std::snprintf(buf, sizeof(buf), "%.1f s", g_cfg.range_time_s);
-        rows.push_back({"Look-Ahead Time", buf, 302, -1});
-
-        std::snprintf(buf, sizeof(buf), "%.1f m", g_cfg.side_shift_m);
-        rows.push_back({"Yield Side Shift", buf, 303, -1});
-
-        rows.push_back({"Always Pull Right", g_cfg.always_right ? "ON" : "OFF", 304, -1});
-
-        std::snprintf(buf, sizeof(buf), "%.0f%%", g_cfg.slow_factor * 100.0f);
-        rows.push_back({"Same-Dir Slow Factor", buf, 305, -1});
-
-        rows.push_back({"Oncoming Traffic Yields", g_cfg.oncoming ? "ON" : "OFF", 306, -1});
-
-        std::snprintf(buf, sizeof(buf), "%.0f%%", g_cfg.oncoming_slow_factor * 100.0f);
-        rows.push_back({"Oncoming Slow Factor", buf, 307, -1});
-
-        rows.push_back({"Cross Traffic Stops (Exp.)", g_cfg.cross_stop ? "ON" : "OFF", 308, -1});
-
-        std::snprintf(buf, sizeof(buf), "%d s", g_cfg.cross_stop_max_s);
-        rows.push_back({"Cross Stop Max Wait", buf, 309, -1});
-
         rows.push_back({"Keep Radio On w/ Siren", g_cfg.keep_radio_accessible ? "ON" : "OFF", 313, -1});
         rows.push_back({"Duck Siren For Music", g_cfg.duck_siren_for_music ? "ON" : "OFF", 314, -1});
         std::snprintf(buf, sizeof(buf), "%.0f%%", g_cfg.synth_music_volume * 100.0f);
         rows.push_back({"Music Siren Volume", buf, 315, -1});
         std::snprintf(buf, sizeof(buf), "%.0f%%", g_cfg.synth_volume * 100.0f);
-        rows.push_back({"Normal Siren Volume", buf, 316, -1});
+        rows.push_back({"Synth Base Volume", buf, 316, -1});
         rows.push_back({"Enable Vehicle Radio Now", "Turn On", 317, -1});
-        rows.push_back({"Cops Ignore This Siren Car", g_cfg.ignore_cops_in_siren_car ? "ON" : "OFF", 318, -1});
+
+        rows.push_back({"HUD Status Line", g_cfg.yield_hud ? "ON" : "OFF", 301, -1});
+        std::snprintf(buf, sizeof(buf), "%.1f s", g_cfg.range_time_s);
+        rows.push_back({"Look-Ahead Time", buf, 302, -1});
+        std::snprintf(buf, sizeof(buf), "%.1f m", g_cfg.side_shift_m);
+        rows.push_back({"Yield Side Shift", buf, 303, -1});
+        rows.push_back({"Always Pull Right", g_cfg.always_right ? "ON" : "OFF", 304, -1});
+        std::snprintf(buf, sizeof(buf), "%.0f%%", g_cfg.slow_factor * 100.0f);
+        rows.push_back({"Same-Dir Slow Factor", buf, 305, -1});
+        rows.push_back({"Oncoming Traffic Yields", g_cfg.oncoming ? "ON" : "OFF", 306, -1});
+        std::snprintf(buf, sizeof(buf), "%.0f%%", g_cfg.oncoming_slow_factor * 100.0f);
+        rows.push_back({"Oncoming Slow Factor", buf, 307, -1});
+        rows.push_back({"Cross Traffic Stops (Exp.)", g_cfg.cross_stop ? "ON" : "OFF", 308, -1});
+        std::snprintf(buf, sizeof(buf), "%d s", g_cfg.cross_stop_max_s);
+        rows.push_back({"Cross Stop Max Wait", buf, 309, -1});
 
         rows.push_back({"Menu Renderer", g_cfg.use_native_popup ? "Compact Popup" : "In-Game Overlay", 319, -1});
+        const int rt = g_rebindTarget.load(std::memory_order_relaxed);
+        rows.push_back({"Menu Open Key", rt == 1 ? "Press key..." : vkKeyName(g_cfg.menu_key), 330, -1});
+        rows.push_back({"Yield Toggle Key (Ctrl+)", rt == 3 ? "Press key..." : vkKeyName(g_cfg.yield_toggle_key), 332, -1});
+        rows.push_back({"Strobe Toggle Key (Shift+)", rt == 2 ? "Press key..." : vkKeyName(g_cfg.strobe_key), 331, -1});
+        rows.push_back({"Controller Open Modifier", padModName(g_cfg.pad_menu_mod), 333, -1});
+        rows.push_back({"Controller Open Button", padBtnName(g_cfg.pad_menu_btn), 334, -1});
         rows.push_back({"Customs Shops Only Install", g_cfg.customs_only_install ? "ON" : "OFF", 311, -1});
         rows.push_back({"Save Current Spot as Customs", "Add", 312, -1});
-        rows.push_back({"Reset All Settings to Default", "Reset", 320, -1});
         rows.push_back({"Debug Log to ViceHook.log", g_cfg.debug_log ? "ON" : "OFF", 310, -1});
     }
 
     return rows;
 }
 
+void removeSirenFromVehicle(const Vehicle& veh) {
+    if (!veh.valid()) {
+        showBanner("Get inside a vehicle first");
+        return;
+    }
+    VehicleSirenState& st = getVehState(veh);
+    st.strobeForceOn = false;
+    st.strobeArmed = false;
+    st.previewUntil = 0.0;
+    st.stealthApplied = false;
+    detachAndDeleteBar(st);
+    removeLegacyModSlotRoofBars(veh, st);
+    clearVehicleLightOverrides(veh);
+    setNativeSirenMuted(veh, false);
+    if (g_lastMutedVeh == veh) g_lastMutedVeh = Vehicle{};
+    g_lastRadioDuckApplied = false;
+    audio::setState(false, g_cfg.synth_tone, g_cfg.synth_volume);
+    const char* err = nullptr;
+    const int remaining = vmods::removeNativeSiren(veh, st.fittedRoofHashes, &err);
+    st.fittedRoofHashes.clear();
+    const int restored = vmods::restoreMissingParts(veh, st.originalParts);
+    st.originalParts.clear();
+    setPoliceStealth(Ped{}, veh, false);
+    g_verifyRemoveVeh = veh;
+    g_verifyRemoveAt = g_clock + 0.5;
+    updateVehicleRoofStatus(veh, true);
+    if (err) {
+        showBanner(err);
+    } else if (remaining == 0) {
+        showBanner(restored > 0 ? "Removed & body restored (respawn if horn/radio cached)"
+                                : "Siren removed (respawn car if horn/radio cached)", 3.2);
+    } else {
+        showBanner("Removal queued - checking in 0.5s...", 2.4);
+    }
+}
+
 void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
     // dir: 0 = Enter/A, -1 = Left, +1 = Right
     bool configDirty = false;
     switch (row.actionId) {
-        case 100: { // Install Siren + 3D Roof Strobes (instant, zero door clip, zero missing hood, zero freeze!)
+        case 100: { // Toggle: Install Siren + 3D Roof Strobes, OR remove if already installed
             if (dir != 0) break;
             if (!veh.valid()) { showBanner("Get inside a vehicle first"); break; }
+            if (g_cachedNativeSirenCount > 0) {
+                removeSirenFromVehicle(veh);
+                break;
+            }
             if (g_cfg.customs_only_install && g_nearbyShop == nullptr) {
                 showBanner("Drive into a Customs mod shop (not Pay 'n' Spray)");
                 break;
@@ -903,7 +977,7 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
             }
             int had = 0;
             const char* err = nullptr;
-            int added = vmods::installNativeSiren(veh, &had, &err);
+            int added = vmods::installNativeSiren(veh, &had, &err, !g_cfg.radio_friendly_siren);
             if (added < 0) {
                 showBanner(err ? err : "Failed to install siren");
                 break;
@@ -919,12 +993,18 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
                 g_radioRetryAt = g_clock + 0.5;
             }
             updateVehicleRoofStatus(veh, true);
-            showBanner("Siren + 3D Roof Strobes ready! Press Horn");
+            showBanner(g_cfg.radio_friendly_siren
+                           ? "Siren + 3D Strobes ready (radio unlocked!)"
+                           : "4-part police siren + 3D Strobes ready!");
             break;
         }
-        case 110: { // Install Unmarked Siren (No physical bar mesh, removes old clipped door bar!)
+        case 110: { // Toggle: Install Unmarked Siren, OR remove if already installed
             if (dir != 0) break;
             if (!veh.valid()) { showBanner("Get inside a vehicle first"); break; }
+            if (g_cachedNativeSirenCount > 0) {
+                removeSirenFromVehicle(veh);
+                break;
+            }
             if (g_cfg.customs_only_install && g_nearbyShop == nullptr) {
                 showBanner("Drive into a Customs mod shop (not Pay 'n' Spray)");
                 break;
@@ -936,7 +1016,7 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
             }
             int had = 0;
             const char* err = nullptr;
-            int added = vmods::installNativeSiren(veh, &had, &err);
+            int added = vmods::installNativeSiren(veh, &had, &err, !g_cfg.radio_friendly_siren);
             if (added < 0) {
                 showBanner(err ? err : "Failed to install siren");
                 break;
@@ -952,7 +1032,9 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
                 g_radioRetryAt = g_clock + 0.5;
             }
             updateVehicleRoofStatus(veh, true);
-            showBanner("Unmarked siren + strobes ready! Horn toggles");
+            showBanner(g_cfg.radio_friendly_siren
+                           ? "Unmarked siren ready (radio unlocked!)"
+                           : "Unmarked 4-part police siren ready!");
             break;
         }
         case 115: { // Info note: physical lightbars won't work on non-police cars
@@ -1031,37 +1113,47 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
             configDirty = true;
             break;
         }
+        case 323: { // Siren Volume (0% mutes native siren; 1-100% plays native & scales synth/duck volume)
+            if (dir == 0) {
+                g_cfg.siren_volume_pct = (g_cfg.siren_volume_pct == 0) ? 100 : 0;
+            } else {
+                g_cfg.siren_volume_pct += 5 * dir;
+            }
+            g_cfg.clamp();
+            if (veh.valid()) {
+                setNativeSirenMuted(veh, g_cfg.siren_volume_pct == 0);
+            }
+            if (g_cfg.siren_volume_pct == 0) {
+                showBanner("Siren muted (0%)", 1.8);
+            }
+            configDirty = true;
+            break;
+        }
+        case 324: { // UI Opacity (VODKA 0.8.1 style translucent popup, 40%..100%)
+            if (dir == 0) {
+                if (g_cfg.ui_opacity_pct < 70) g_cfg.ui_opacity_pct = 70;
+                else if (g_cfg.ui_opacity_pct < 82) g_cfg.ui_opacity_pct = 82;
+                else if (g_cfg.ui_opacity_pct < 95) g_cfg.ui_opacity_pct = 95;
+                else if (g_cfg.ui_opacity_pct < 100) g_cfg.ui_opacity_pct = 100;
+                else g_cfg.ui_opacity_pct = 70;
+            } else {
+                g_cfg.ui_opacity_pct += 5 * dir;
+            }
+            g_cfg.clamp();
+            configDirty = true;
+            break;
+        }
+        case 322: {
+            g_cfg.radio_friendly_siren = !g_cfg.radio_friendly_siren;
+            configDirty = true;
+            showBanner(g_cfg.radio_friendly_siren
+                           ? "3-Part Siren ON (keeps car radio unlocked)"
+                           : "4-Part Siren ON (full police kit, disables radio)");
+            break;
+        }
         case 109: { // Remove Siren & Roof Lightbar
             if (dir != 0) break;
-            if (!veh.valid()) { showBanner("Get inside a vehicle first"); break; }
-            VehicleSirenState& st = getVehState(veh);
-            st.strobeForceOn = false;
-            st.strobeArmed = false;
-            st.previewUntil = 0.0;
-            st.stealthApplied = false;
-            detachAndDeleteBar(st);
-            removeLegacyModSlotRoofBars(veh, st);
-            clearVehicleLightOverrides(veh);
-            setNativeSirenMuted(veh, false);
-            if (g_lastMutedVeh == veh) g_lastMutedVeh = Vehicle{};
-            g_lastRadioDuckApplied = false;
-            audio::setState(false, g_cfg.synth_tone, g_cfg.synth_volume);
-            const char* err = nullptr;
-            const int remaining = vmods::removeNativeSiren(veh, st.fittedRoofHashes, &err);
-            st.fittedRoofHashes.clear();
-            const int restored = vmods::restoreMissingParts(veh, st.originalParts);
-            st.originalParts.clear();
-            setPoliceStealth(Ped{}, veh, false);
-            g_verifyRemoveVeh = veh;
-            g_verifyRemoveAt = g_clock + 0.5;
-            updateVehicleRoofStatus(veh, true);
-            if (err) {
-                showBanner(err);
-            } else if (remaining == 0) {
-                showBanner(restored > 0 ? "Siren removed & body restored! Horn works again" : "Siren removed! Horn works again");
-            } else {
-                showBanner("Removal queued - restoring normal horn...");
-            }
+            removeSirenFromVehicle(veh);
             break;
         }
         case 300:
@@ -1136,9 +1228,40 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
                  g_cfg.use_native_popup ? "Compact Popup" : "In-Game Overlay");
             configDirty = true;
             break;
+        case 330: // Rebind Menu Open Key
+            if (dir != 0) break;
+            g_rebindCapturedVk.store(0, std::memory_order_release);
+            g_rebindTarget.store(1, std::memory_order_release);
+            showBanner("Press a new key for Menu Open (Esc to cancel)", 5.0);
+            break;
+        case 331: // Rebind Strobe Toggle Key (Shift+)
+            if (dir != 0) break;
+            g_rebindCapturedVk.store(0, std::memory_order_release);
+            g_rebindTarget.store(2, std::memory_order_release);
+            showBanner("Press a key for Shift+<Key> Strobe toggle (Esc to cancel)", 5.0);
+            break;
+        case 332: // Rebind Yield Toggle Key (Ctrl+)
+            if (dir != 0) break;
+            g_rebindCapturedVk.store(0, std::memory_order_release);
+            g_rebindTarget.store(3, std::memory_order_release);
+            showBanner("Press a key for Ctrl+<Key> SirenYield toggle (Esc to cancel)", 5.0);
+            break;
+        case 333: { // Controller Open Modifier
+            int delta = (dir == 0) ? 1 : dir;
+            g_cfg.pad_menu_mod = (g_cfg.pad_menu_mod + delta + 4) % 4;
+            configDirty = true;
+            break;
+        }
+        case 334: { // Controller Open Button
+            int delta = (dir == 0) ? 1 : dir;
+            g_cfg.pad_menu_btn = (g_cfg.pad_menu_btn + delta + 8) % 8;
+            configDirty = true;
+            break;
+        }
         case 320: { // Reset All Settings to Default (restores real cop cruiser siren, turns off synth/duck/HUD)
             if (dir != 0) break;
             g_cfg = Config{};
+            input_block::setMenuKeyVk(g_cfg.menu_key);
             if (g_lastMutedVeh.valid()) {
                 setNativeSirenMuted(g_lastMutedVeh, false);
                 g_lastMutedVeh = Vehicle{};
@@ -1169,7 +1292,7 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
                         if (vmods::inspect(veh, &preInfo)) vmods::readParts(preInfo, &st.originalParts);
                     }
                     int had = 0;
-                    vmods::installNativeSiren(veh, &had, nullptr);
+                    vmods::installNativeSiren(veh, &had, nullptr, !g_cfg.radio_friendly_siren);
                     const char* err = nullptr;
                     const bool barOk = vmods::installRoofLightbar(veh, bar.hash, bar.def, &err);
                     vmods::restoreMissingParts(veh, st.originalParts);
@@ -1202,16 +1325,16 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
 void drawMenu(const Vehicle& veh, const std::vector<MenuRow>& rows) {
     char sub[128];
     if (veh.valid()) {
-        std::snprintf(sub, sizeof(sub), "Native Siren: %s  |  Roof: %s%s",
-                      g_cachedHasNativeSiren ? "YES" : "NO",
+        std::snprintf(sub, sizeof(sub), "Roof: %s  |  Radio: %s%s",
                       g_cachedHasRoof ? "YES" : "OPEN",
+                      g_cfg.radio_friendly_siren ? "UNLOCKED" : "4-PART",
                       g_nearbyShop ? "  |  IN SHOP" : "");
     } else {
-        std::snprintf(sub, sizeof(sub), "Not in a vehicle (get in a car to customize)");
+        std::snprintf(sub, sizeof(sub), "Get inside a vehicle to customize");
     }
 
     // Viewport window so long lists never overflow off-screen
-    constexpr int kMaxVisible = 15;
+    constexpr int kMaxVisible = 13;
     const int totalRows = static_cast<int>(rows.size());
     const int visCount = totalRows < kMaxVisible ? totalRows : kMaxVisible;
     int startIdx = 0;
@@ -1223,11 +1346,22 @@ void drawMenu(const Vehicle& veh, const std::vector<MenuRow>& rows) {
 
     if (g_cfg.use_native_popup) {
         popup::FrameData fd{};
-        fd.title = "MOD SHOP  -  ROOF SIRENS";
+        fd.title = "SirenMod";
         fd.subtitle = sub;
+        if (g_cachedHasNativeSiren) {
+            fd.statusBadge = (g_cfg.siren_volume_pct == 0) ? "MUTED" : "SIREN ON";
+            fd.statusOn = (g_cfg.siren_volume_pct > 0);
+        } else if (g_cachedNativeSirenCount > 0) {
+            fd.statusBadge = "PARTIAL";
+            fd.statusOn = false;
+        } else {
+            fd.statusBadge = "READY";
+            fd.statusOn = false;
+        }
         fd.activeTab = g_menuTab;
-        fd.tab0Label = "Roof Sirens";
-        fd.tab1Label = "Yield / Shops";
+        fd.tab0Label = "Simple";
+        fd.tab1Label = "Advanced";
+        fd.opacityPercent = g_cfg.ui_opacity_pct;
         fd.rows.reserve(static_cast<size_t>(visCount));
         for (int vi = 0; vi < visCount; ++vi) {
             const size_t i = static_cast<size_t>(startIdx + vi);
@@ -1236,8 +1370,12 @@ void drawMenu(const Vehicle& veh, const std::vector<MenuRow>& rows) {
         if (!g_bannerText.empty() && g_clock < g_bannerUntil) {
             fd.toast = g_bannerText;
         }
-        fd.footer1 = "Arrows/D-pad/Stick: Select   L/R: Adjust   Enter/X/A: Apply";
-        fd.footer2 = "PgUp/PgDn/Q/L1/R1: Tab   F8/Esc/O/B: Close   Ctrl+J: Yield";
+        char f2[128];
+        std::snprintf(f2, sizeof(f2), "PgUp/PgDn/L1/R1: Tab   %s: Close   Ctrl+%s: Yield",
+                      vkKeyName(g_cfg.menu_key).c_str(),
+                      vkKeyName(g_cfg.yield_toggle_key).c_str());
+        fd.footer1 = "Arrows / D-pad: Select    L/R: Adjust    Enter / A: Apply";
+        fd.footer2 = f2;
         popup::show(fd);
         return;
     }
@@ -1268,9 +1406,9 @@ void drawMenu(const Vehicle& veh, const std::vector<MenuRow>& rows) {
     const float ty = y + headerH;
     g_vh.drawRect(x, ty, w * 0.5f, tabH, g_menuTab == 0 ? 0x1E4BA8F0u : 0x0C1322E0u);
     g_vh.drawRect(x + w * 0.5f, ty, w * 0.5f, tabH, g_menuTab == 1 ? 0x1E4BA8F0u : 0x0C1322E0u);
-    g_vh.drawText("Roof Sirens", x + w * 0.25f, ty + 0.007f, 0.015f,
+    g_vh.drawText("Simple", x + w * 0.25f, ty + 0.007f, 0.015f,
                   g_menuTab == 0 ? 0xFFFFFFFFu : 0x9BB0D4FFu, 1);
-    g_vh.drawText("Yield / Shops", x + w * 0.75f, ty + 0.007f, 0.015f,
+    g_vh.drawText("Advanced", x + w * 0.75f, ty + 0.007f, 0.015f,
                   g_menuTab == 1 ? 0xFFFFFFFFu : 0x9BB0D4FFu, 1);
 
     // Rows
@@ -1368,10 +1506,33 @@ void processPadInput() {
     const WORD pressed = static_cast<WORD>(merged.buttons & ~g_prevPadButtons);
     g_prevPadButtons = merged.buttons;
 
-    // RB/R1 + D-pad Down opens/closes the Roof Siren Mod Shop menu
-    if ((merged.buttons & kPadRB) && (pressed & kPadDpadDown)) {
-        g_keyMenu.store(true, std::memory_order_relaxed);
-        return;
+    // Custom controller open combo (skip while rebinding keyboard keys)
+    if (g_rebindTarget.load(std::memory_order_acquire) == 0) {
+        WORD modMask = 0;
+        switch (g_cfg.pad_menu_mod) {
+            case 0: modMask = kPadRB; break;
+            case 1: modMask = kPadLB; break;
+            case 2: modMask = static_cast<WORD>(kPadLB | kPadRB); break;
+            case 3: modMask = 0; break;
+            default: modMask = kPadRB; break;
+        }
+        WORD btnMask = kPadDpadDown;
+        switch (g_cfg.pad_menu_btn) {
+            case 0: btnMask = kPadDpadDown; break;
+            case 1: btnMask = kPadDpadUp; break;
+            case 2: btnMask = kPadDpadLeft; break;
+            case 3: btnMask = kPadDpadRight; break;
+            case 4: btnMask = kPadY; break;
+            case 5: btnMask = kPadX; break;
+            case 6: btnMask = kPadStart; break;
+            case 7: btnMask = kPadBack; break;
+            default: btnMask = kPadDpadDown; break;
+        }
+        const bool modHeld = (modMask == 0) || ((merged.buttons & modMask) == modMask);
+        if (modHeld && (pressed & btnMask)) {
+            g_keyMenu.store(true, std::memory_order_relaxed);
+            return;
+        }
     }
     if (!g_menuOpen) {
         g_padRepeatDir = 0;
@@ -1413,6 +1574,7 @@ void scriptMain() {
     loadExtraShops();
     yield::initGuards(g_iniPath);
     initOptGuards();
+    input_block::setMenuKeyVk(g_cfg.menu_key);
     input_block::install();
     hidpad::start();
 
@@ -1420,10 +1582,15 @@ void scriptMain() {
         g_vh.keyboardHandlerRegister(onKeyboard);
     }
 
-    logf("[SirenMod] loaded v1.3.4 (game=%u, supported1021=%d, F8/R1+Down=Roof Sirens, Ctrl+J=SirenYield, Shift+J=Strobe, popup=%d)",
+    logf("[SirenMod] loaded v2.0.0 (game=%u, supported1021=%d, menuKey=%s, yield=Ctrl+%s, strobe=Shift+%s, popup=%d, opacity=%d%%, radioFriendly=%d)",
          g_vh.getGameVersion ? g_vh.getGameVersion() : 0u,
          vmods::isSupportedBuild() ? 1 : 0,
-         g_cfg.use_native_popup ? 1 : 0);
+         vkKeyName(g_cfg.menu_key).c_str(),
+         vkKeyName(g_cfg.yield_toggle_key).c_str(),
+         vkKeyName(g_cfg.strobe_key).c_str(),
+         g_cfg.use_native_popup ? 1 : 0,
+         g_cfg.ui_opacity_pct,
+         g_cfg.radio_friendly_siren ? 1 : 0);
 
     g_lastTickMs = static_cast<double>(GetTickCount64());
 
@@ -1437,8 +1604,36 @@ void scriptMain() {
 
         processPadInput();
 
+        // Handle live keybind capture result
+        const int captured = g_rebindCapturedVk.exchange(0, std::memory_order_acq_rel);
+        if (captured != 0) {
+            const int target = g_rebindTarget.exchange(0, std::memory_order_acq_rel);
+            if (captured < 0) {
+                showBanner("Keybind cancelled", 1.6);
+            } else if (target == 1) {
+                g_cfg.menu_key = captured;
+                input_block::setMenuKeyVk(captured);
+                saveConfig(g_cfg, g_iniPath);
+                logf("[SirenMod] keybind: MenuKey -> %s (VK 0x%02X)", vkKeyName(captured).c_str(), captured);
+                showBanner(std::string("Menu Open Key set to ") + vkKeyName(captured), 2.5);
+            } else if (target == 2) {
+                g_cfg.strobe_key = captured;
+                saveConfig(g_cfg, g_iniPath);
+                logf("[SirenMod] keybind: StrobeKey -> Shift+%s (VK 0x%02X)", vkKeyName(captured).c_str(), captured);
+                showBanner(std::string("Strobe toggle set to Shift+") + vkKeyName(captured), 2.5);
+            } else if (target == 3) {
+                g_cfg.yield_toggle_key = captured;
+                saveConfig(g_cfg, g_iniPath);
+                logf("[SirenMod] keybind: YieldKey -> Ctrl+%s (VK 0x%02X)", vkKeyName(captured).c_str(), captured);
+                showBanner(std::string("SirenYield toggle set to Ctrl+") + vkKeyName(captured), 2.5);
+            }
+        }
+
         // Global hotkeys
         if (g_keyMenu.exchange(false, std::memory_order_relaxed)) {
+            if (g_rebindTarget.load(std::memory_order_relaxed) != 0) {
+                g_rebindTarget.store(0, std::memory_order_release);
+            }
             g_menuOpen = !g_menuOpen;
             if (g_menuOpen) {
                 g_hasCachedSirenCheck = false;
@@ -1516,10 +1711,22 @@ void scriptMain() {
                 logf("[SirenMod] verifyRemove: %d of 4 siren part(s) still present after 0.5s; retrying slot removal", rem);
                 std::vector<uint32_t> empty;
                 vmods::removeNativeSiren(g_verifyRemoveVeh, empty, nullptr);
-                showBanner("Note: some siren parts stay until you respawn the car", 3.5);
+                showBanner("Some siren parts still present — respawn car to reset", 3.5);
             } else {
-                logf("[SirenMod] verifyRemove: all 4 siren parts confirmed removed (horn restored)");
-                showBanner("Siren fully removed — normal horn restored!", 2.2);
+                if (g_vh.nativeExists(natives::SET_VEHICLE_SIREN)) {
+                    invoke<void>(natives::SET_VEHICLE_SIREN, g_verifyRemoveVeh, false);
+                }
+                if (g_vh.nativeExists(natives::SET_VEHICLE_HAS_MUTED_SIRENS)) {
+                    invoke<void>(natives::SET_VEHICLE_HAS_MUTED_SIRENS, g_verifyRemoveVeh, false);
+                }
+                if (g_vh.nativeExists(natives::SET_VEHICLE_EMERGENCY_SIREN_STATE)) {
+                    invoke<void>(natives::SET_VEHICLE_EMERGENCY_SIREN_STATE, g_verifyRemoveVeh, 0, 0, 0);
+                }
+                if (g_cfg.keep_radio_accessible) {
+                    enableVehicleRadio(g_verifyRemoveVeh, "post_remove");
+                }
+                logf("[SirenMod] verifyRemove: all 4 siren parts removed (cleared siren state + post_remove radio)");
+                showBanner("Siren removed (respawn car if horn/radio stays cached)", 3.2);
             }
             updateVehicleRoofStatus(g_verifyRemoveVeh, true);
             g_verifyRemoveVeh = Vehicle{};
@@ -1578,18 +1785,20 @@ void scriptMain() {
             g_prevAnySirenOn = false;
         }
 
-        // Duck native siren when music is playing so the music stays clear
+        // Mute native siren when Siren Volume is 0% OR when ducking for music
+        const bool userMutedSiren = (g_cfg.siren_volume_pct <= 0);
         const bool wantDuckNative = anySirenOn && g_cfg.duck_siren_for_music && g_musicPlaying && veh.valid();
-        if (wantDuckNative != g_lastRadioDuckApplied || (g_lastMutedVeh.valid() && g_lastMutedVeh != veh)) {
+        const bool wantMuteNative = (userMutedSiren && veh.valid()) || wantDuckNative;
+        if (wantMuteNative != g_lastRadioDuckApplied || (g_lastMutedVeh.valid() && g_lastMutedVeh != veh)) {
             if (g_lastMutedVeh.valid() && g_lastMutedVeh != veh) {
                 setNativeSirenMuted(g_lastMutedVeh, false);
                 g_lastMutedVeh = Vehicle{};
             }
             if (veh.valid()) {
-                setNativeSirenMuted(veh, wantDuckNative);
-                if (wantDuckNative) {
+                setNativeSirenMuted(veh, wantMuteNative);
+                if (wantMuteNative) {
                     g_lastMutedVeh = veh;
-                    if (optGuardBegin(OptGuard::RadioSetVolume, natives::SET_ENTITY_RADIO_VOLUME)) {
+                    if (wantDuckNative && optGuardBegin(OptGuard::RadioSetVolume, natives::SET_ENTITY_RADIO_VOLUME)) {
                         invoke<bool>(natives::SET_ENTITY_RADIO_VOLUME, veh, 1.0f, true);
                         optGuardOk(OptGuard::RadioSetVolume);
                     }
@@ -1597,17 +1806,16 @@ void scriptMain() {
                     g_lastMutedVeh = Vehicle{};
                 }
             }
-            g_lastRadioDuckApplied = wantDuckNative;
+            g_lastRadioDuckApplied = wantMuteNative;
         }
 
-        // Synth siren audio:
-        //   - When music is playing & ducking is ON: play quiet SynthMusicVolume (or 0% = silent).
-        //   - Otherwise play normal SynthVolume ONLY when strobe is on AND native audio is not playing.
-        const bool wantQuietDuckSynth = wantDuckNative && g_cfg.synth_music_volume > 0.005f && !g_menuOpen;
+        // Synth siren audio scaled by Siren Volume (0% = silent).
+        const float volScale = static_cast<float>(g_cfg.siren_volume_pct) / 100.0f;
+        const bool wantQuietDuckSynth = wantDuckNative && (g_cfg.synth_music_volume * volScale) > 0.005f && !g_menuOpen;
         const bool wantNormalSynth = g_cfg.synth_audio_fallback && manualStrobeOn && !nativeAudioOn &&
-                                     !(g_cfg.duck_siren_for_music && g_musicPlaying) && !g_menuOpen;
+                                     !(g_cfg.duck_siren_for_music && g_musicPlaying) && !userMutedSiren && !g_menuOpen;
         const bool wantSynth = wantQuietDuckSynth || wantNormalSynth;
-        const float activeSynthVol = wantQuietDuckSynth ? g_cfg.synth_music_volume : g_cfg.synth_volume;
+        const float activeSynthVol = (wantQuietDuckSynth ? g_cfg.synth_music_volume : g_cfg.synth_volume) * volScale;
         if (wantSynth) {
             audio::start();
         }
@@ -1632,42 +1840,56 @@ void scriptMain() {
             else if (g_menuSel >= static_cast<int>(rows.size())) g_menuSel = static_cast<int>(rows.size()) - 1;
             else if (g_menuSel < 0) g_menuSel = 0;
 
-            if (g_keyUp.exchange(false, std::memory_order_relaxed) && !rows.empty()) {
-                g_menuSel = (g_menuSel - 1 + static_cast<int>(rows.size())) % static_cast<int>(rows.size());
-            }
-            if (g_keyDown.exchange(false, std::memory_order_relaxed) && !rows.empty()) {
-                g_menuSel = (g_menuSel + 1) % static_cast<int>(rows.size());
-            }
-            if (g_keyTabPrev.exchange(false, std::memory_order_relaxed)) {
-                g_menuTab = (g_menuTab + 1) % 2;
-                g_menuSel = 0;
-                rows = buildMenuRows(veh);
-            }
-            if (g_keyTabNext.exchange(false, std::memory_order_relaxed)) {
-                g_menuTab = (g_menuTab + 1) % 2;
-                g_menuSel = 0;
-                rows = buildMenuRows(veh);
-            }
-            if (g_keyBack.exchange(false, std::memory_order_relaxed)) {
-                g_menuOpen = false;
-            }
-            if (g_keyLeft.exchange(false, std::memory_order_relaxed) && !rows.empty()) {
-                handleMenuAction(rows[static_cast<size_t>(g_menuSel)], -1, veh);
-                rows = buildMenuRows(veh);
-            }
-            if (g_keyRight.exchange(false, std::memory_order_relaxed) && !rows.empty()) {
-                handleMenuAction(rows[static_cast<size_t>(g_menuSel)], +1, veh);
-                rows = buildMenuRows(veh);
-            }
-            if (g_keyEnter.exchange(false, std::memory_order_relaxed) && !rows.empty()) {
-                handleMenuAction(rows[static_cast<size_t>(g_menuSel)], 0, veh);
-                rows = buildMenuRows(veh);
+            const bool rebinding = (g_rebindTarget.load(std::memory_order_relaxed) != 0);
+            if (rebinding) {
+                g_keyUp.store(false, std::memory_order_relaxed);
+                g_keyDown.store(false, std::memory_order_relaxed);
+                g_keyLeft.store(false, std::memory_order_relaxed);
+                g_keyRight.store(false, std::memory_order_relaxed);
+                g_keyEnter.store(false, std::memory_order_relaxed);
+                g_keyBack.store(false, std::memory_order_relaxed);
+                g_keyTabPrev.store(false, std::memory_order_relaxed);
+                g_keyTabNext.store(false, std::memory_order_relaxed);
+            } else {
+                if (g_keyUp.exchange(false, std::memory_order_relaxed) && !rows.empty()) {
+                    g_menuSel = (g_menuSel - 1 + static_cast<int>(rows.size())) % static_cast<int>(rows.size());
+                }
+                if (g_keyDown.exchange(false, std::memory_order_relaxed) && !rows.empty()) {
+                    g_menuSel = (g_menuSel + 1) % static_cast<int>(rows.size());
+                }
+                if (g_keyTabPrev.exchange(false, std::memory_order_relaxed)) {
+                    g_menuTab = (g_menuTab + 1) % 2;
+                    g_menuSel = 0;
+                    rows = buildMenuRows(veh);
+                }
+                if (g_keyTabNext.exchange(false, std::memory_order_relaxed)) {
+                    g_menuTab = (g_menuTab + 1) % 2;
+                    g_menuSel = 0;
+                    rows = buildMenuRows(veh);
+                }
+                if (g_keyBack.exchange(false, std::memory_order_relaxed)) {
+                    g_menuOpen = false;
+                }
+                if (g_keyLeft.exchange(false, std::memory_order_relaxed) && !rows.empty()) {
+                    handleMenuAction(rows[static_cast<size_t>(g_menuSel)], -1, veh);
+                    rows = buildMenuRows(veh);
+                }
+                if (g_keyRight.exchange(false, std::memory_order_relaxed) && !rows.empty()) {
+                    handleMenuAction(rows[static_cast<size_t>(g_menuSel)], +1, veh);
+                    rows = buildMenuRows(veh);
+                }
+                if (g_keyEnter.exchange(false, std::memory_order_relaxed) && !rows.empty()) {
+                    handleMenuAction(rows[static_cast<size_t>(g_menuSel)], 0, veh);
+                    rows = buildMenuRows(veh);
+                }
             }
             if (g_menuOpen) {
                 drawMenu(veh, rows);
             }
         } else {
             popup::hide();
+            g_rebindTarget.store(0, std::memory_order_release);
+            g_rebindCapturedVk.store(0, std::memory_order_release);
             // Clear stale navigation keys when closed
             g_keyUp.store(false, std::memory_order_relaxed);
             g_keyDown.store(false, std::memory_order_relaxed);

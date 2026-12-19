@@ -43,9 +43,12 @@ bool readParts(const Info& info, std::vector<Part>* out);
 bool hasNativeSirenParts(const std::vector<Part>& parts, int* countOut = nullptr);
 bool hasNativeSiren(const Vehicle& veh, int* countOut = nullptr);
 
-// Installs the 4 native siren parts on ANY vehicle (uses catalog first, memory scan fallback).
+// Installs the core native siren parts on ANY vehicle (uses catalog first, memory scan fallback).
+// When includePoliceFlagPart is false (default), skips part 1 (0x4FD248B1) which disables the car
+// radio, and installs parts 2-4 (real cop siren + SirenYield + working radio!).
 // Returns number of parts newly added (0..4), or -1 on error. Sets *alreadyHad to count already fitted.
-int installNativeSiren(const Vehicle& veh, int* alreadyHad, const char** errOut);
+int installNativeSiren(const Vehicle& veh, int* alreadyHad, const char** errOut,
+                       bool includePoliceFlagPart = false);
 
 // Removes the 4 native siren parts (plus slot hashes & any known roofbar hash).
 // Returns count of remaining native siren parts (0 = fully removed), or -1 on error.
@@ -59,6 +62,15 @@ const std::vector<RoofLightbarOption>& discoverRoofLightbars();
 
 // Installs a specific roof lightbar / beacon mod item onto the vehicle (bypasses kit check).
 bool installRoofLightbar(const Vehicle& veh, uint32_t hash, uint64_t def, const char** errOut);
+
+// Installs a single core siren part (idx 0..3) to test which part controls audio vs radio/cop flag.
+bool installSingleSirenPart(const Vehicle& veh, int idx, const char** errOut);
+
+// Removes a single core siren part (idx 0..3) and its verified slot hash.
+bool removeSingleSirenPart(const Vehicle& veh, int idx);
+
+// Returns true if the given mod-item hash is currently fitted on the vehicle.
+bool hasModPart(const Vehicle& veh, uint32_t hash);
 
 // Removes a specific mod item hash from the vehicle.
 bool removeModItem(const Vehicle& veh, uint32_t hash);

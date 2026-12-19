@@ -10,6 +10,7 @@ namespace sm::input_block {
 void install();
 void remove();
 void setMenuBlocking(bool active);
+void setMenuKeyVk(int vk);
 bool isBlockedKey(int vk);
 
 }  // namespace sm::input_block

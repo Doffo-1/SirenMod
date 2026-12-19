@@ -356,16 +356,20 @@ bool readParts(const Info& info, std::vector<Part>* out) {
 
 bool hasNativeSirenParts(const std::vector<Part>& parts, int* countOut) {
     int count = 0;
-    for (uint32_t sh : kSirenParts) {
+    bool present[4] = {};
+    for (int i = 0; i < 4; ++i) {
         for (const auto& p : parts) {
-            if (p.hash == sh) {
+            if (p.hash == kSirenParts[i]) {
+                present[i] = true;
                 ++count;
                 break;
             }
         }
     }
     if (countOut) *countOut = count;
-    return count >= 4;
+    // Parts 2, 3, 4 (0xE98F6CA0, 0xECEABCD5, 0x8B99F1D5) are sufficient for the real
+    // horn-toggled cop siren while keeping the car radio unlocked (part 1 disables radio).
+    return present[1] && present[2] && present[3];
 }
 
 bool hasNativeSiren(const Vehicle& veh, int* countOut) {
@@ -376,7 +380,8 @@ bool hasNativeSiren(const Vehicle& veh, int* countOut) {
     return hasNativeSirenParts(parts, countOut);
 }
 
-int installNativeSiren(const Vehicle& veh, int* alreadyHad, const char** errOut) {
+int installNativeSiren(const Vehicle& veh, int* alreadyHad, const char** errOut,
+                       bool includePoliceFlagPart) {
     if (alreadyHad) *alreadyHad = 0;
     if (errOut) *errOut = nullptr;
     if (!checkBuild()) {
@@ -409,9 +414,23 @@ int installNativeSiren(const Vehicle& veh, int* alreadyHad, const char** errOut)
         }
     }
 
+    const int startIdx = includePoliceFlagPart ? 0 : 1;
+    // In radio-friendly mode, strip part 1 (0x4FD248B1 / slot 0x6E24E5B7) if already fitted
+    // so the car radio stays unlocked.
+    if (!includePoliceFlagPart) {
+        for (const auto& p : now) {
+            if (p.hash == kSirenParts[0]) {
+                removeModItem(veh, kSirenParts[0]);
+                removeModItem(veh, kSirenSlots[0]);
+                logf("[SirenMod] vmods: removed radio-blocking part 1 (0x%08X)", kSirenParts[0]);
+                break;
+            }
+        }
+    }
+
     int added = 0;
     int had = 0;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = startIdx; i < 4; ++i) {
         bool present = false;
         for (const auto& p : now) {
             if (p.hash == kSirenParts[i]) {
@@ -431,8 +450,67 @@ int installNativeSiren(const Vehicle& veh, int* alreadyHad, const char** errOut)
         ++added;
     }
     if (alreadyHad) *alreadyHad = had;
-    logf("[SirenMod] vmods: installed native siren (%d added, %d already on)", added, had);
+    logf("[SirenMod] vmods: installed %s siren (%d added, %d already on)",
+         includePoliceFlagPart ? "4-part police" : "3-part radio-friendly", added, had);
     return added;
+}
+
+bool hasModPart(const Vehicle& veh, uint32_t hash) {
+    if (!veh.valid() || !hash) return false;
+    Info info{};
+    std::vector<Part> now;
+    if (!inspect(veh, &info) || !info.compC1E || !readParts(info, &now)) return false;
+    for (const auto& p : now) {
+        if (p.hash == hash) return true;
+    }
+    return false;
+}
+
+bool installSingleSirenPart(const Vehicle& veh, int idx, const char** errOut) {
+    if (errOut) *errOut = nullptr;
+    if (idx < 0 || idx >= 4 || !checkBuild() || !veh.valid()) {
+        if (errOut) *errOut = "Invalid siren part index or build";
+        return false;
+    }
+    Info info{};
+    std::vector<Part> now;
+    if (!inspect(veh, &info) || !info.compC1E || !readParts(info, &now)) {
+        if (errOut) *errOut = "Cannot read vehicle mod parts";
+        return false;
+    }
+    if (!haveAllSirenDefs()) {
+        bool viaCatalog = findSirenDefsFromCatalog(now);
+        if (!viaCatalog) scanNearCarForSirenDefs(now);
+        if (!haveAllSirenDefs()) {
+            if (errOut) *errOut = "Could not locate siren definitions";
+            return false;
+        }
+        if (!inspect(veh, &info) || !info.compC1E || !readParts(info, &now)) {
+            if (errOut) *errOut = "Vehicle changed during lookup";
+            return false;
+        }
+    }
+    for (const auto& p : now) {
+        if (p.hash == kSirenParts[idx]) return true;
+    }
+    if (!callAddPart(info, g_sirenDefs[idx])) {
+        if (errOut) *errOut = "Game refused siren part";
+        return false;
+    }
+    logf("[SirenMod] vmods: test installed siren part %d (0x%08X)", idx + 1, kSirenParts[idx]);
+    return true;
+}
+
+bool removeSingleSirenPart(const Vehicle& veh, int idx) {
+    if (idx < 0 || idx >= 4 || !veh.valid()) return false;
+    if (g_vh.nativeExists(natives::SET_VEHICLE_SIREN)) {
+        invoke<void>(natives::SET_VEHICLE_SIREN, veh, false);
+    }
+    bool ok = removeModItem(veh, kSirenParts[idx]);
+    if (removeModItem(veh, kSirenSlots[idx])) ok = true;
+    logf("[SirenMod] vmods: test removed siren part %d (0x%08X / slot 0x%08X)",
+         idx + 1, kSirenParts[idx], kSirenSlots[idx]);
+    return ok;
 }
 
 bool removeModItem(const Vehicle& veh, uint32_t hash) {

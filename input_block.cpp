@@ -19,6 +19,7 @@ using GetKeyStateFn      = SHORT(WINAPI*)(int);
 using GetKeyboardStateFn = BOOL(WINAPI*)(PBYTE);
 
 std::atomic<uint64_t> g_blockUntilMs{0};
+std::atomic<int> g_customMenuVk{VK_F8};
 
 GetAsyncKeyStateFn g_origGetAsyncKeyState = nullptr;
 GetKeyStateFn      g_origGetKeyState      = nullptr;
@@ -58,6 +59,10 @@ BOOL WINAPI hookedGetKeyboardState(PBYTE lpKeyState) {
         for (int vk : kKeys) {
             lpKeyState[vk] = 0;
         }
+        const int customVk = g_customMenuVk.load(std::memory_order_relaxed);
+        if (customVk > 0 && customVk < 256) {
+            lpKeyState[customVk] = 0;
+        }
     }
     return ok;
 }
@@ -85,7 +90,15 @@ void restoreSlot(void** slot, void* expectedOurFn, void* origFn) {
 
 }  // namespace
 
+void setMenuKeyVk(int vk) {
+    if (vk > 0 && vk < 256) {
+        g_customMenuVk.store(vk, std::memory_order_relaxed);
+    }
+}
+
 bool isBlockedKey(int vk) {
+    const int customVk = g_customMenuVk.load(std::memory_order_relaxed);
+    if (customVk > 0 && vk == customVk) return true;
     switch (vk) {
         case VK_UP:
         case VK_DOWN:

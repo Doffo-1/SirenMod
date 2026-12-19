@@ -41,10 +41,12 @@ enum class SynthTone : int {
 };
 
 struct Config {
-    // Controls (VK codes)
-    int menu_key = VK_F8;              // Open/close Roof & Siren Mod Shop menu
-    int strobe_key = 'J';              // Standalone strobe toggle (without Ctrl)
+    // Controls (VK codes + controller combo indices)
+    int menu_key = VK_F8;              // Open/close SirenMod menu
+    int strobe_key = 'J';              // Shift + <key> toggles roof strobe lights
     int yield_toggle_key = 'J';        // Ctrl + <key> toggles SirenYield (Make Way)
+    int pad_menu_mod = 0;              // 0=R1/RB, 1=L1/LB, 2=L1+R1, 3=None
+    int pad_menu_btn = 0;              // 0=D-pad Down, 1=Up, 2=Left, 3=Right, 4=Tri/Y, 5=Sq/X, 6=Opt/Start, 7=Share/Back
     int horn_airhorn_enabled = 0;      // Optional synth airhorn on hold when synth siren active
 
     // Default roof siren lightbar look
@@ -64,14 +66,17 @@ struct Config {
     // Audio fallback & radio music ducking
     // Default OFF so the real GTA VI police-car siren always plays (never replaced by synth).
     bool synth_audio_fallback = false;
+    bool radio_friendly_siren = true;  // Install siren parts 2-4 only (skips 0x4FD248B1 which disables car radio)
     bool keep_radio_accessible = true; // Keep car radio available/on when siren is installed/active
     bool duck_siren_for_music = false; // Optional: mute native siren & play quiet synth while music plays
     int synth_tone = static_cast<int>(SynthTone::Wail);
+    int siren_volume_pct = 100;        // 0% mutes siren; 1-100% plays native siren & scales synth volume
     float synth_volume = 0.22f;        // Normal synth siren volume (0.0 .. 0.8)
     float synth_music_volume = 0.06f;  // Quiet ducked siren volume while music is playing (0.0 = silent)
 
     // Mod Shop integration
     bool use_native_popup = true;      // Compact Win32 popup menu (avoids ViceHook fullscreen overlay black-screen w/ FG)
+    int ui_opacity_pct = 82;           // Popup window opacity (40% .. 100%, VODKA 0.8.1 translucent style)
     bool modshop_prompt = true;        // Show "[F8] Roof Sirens" hint at Customs mod shops only (not Pay 'n' Spray)
     bool customs_only_install = false; // If true, only allow fitting sirens/lightbars inside a Customs shop
     float modshop_radius_m = 35.0f;
@@ -120,6 +125,11 @@ struct Config {
         auto clampi = [](int v, int lo, int hi) {
             return v < lo ? lo : (v > hi ? hi : v);
         };
+        menu_key = clampi(menu_key, 0x08, 0xFE);
+        strobe_key = clampi(strobe_key, 0x08, 0xFE);
+        yield_toggle_key = clampi(yield_toggle_key, 0x08, 0xFE);
+        pad_menu_mod = clampi(pad_menu_mod, 0, 3);
+        pad_menu_btn = clampi(pad_menu_btn, 0, 7);
         strobe_color = clampi(strobe_color, 0, static_cast<int>(StrobeColor::Count) - 1);
         strobe_pattern = clampi(strobe_pattern, 0, static_cast<int>(StrobePattern::Count) - 1);
         synth_tone = clampi(synth_tone, 0, static_cast<int>(SynthTone::Count) - 1);
@@ -131,8 +141,10 @@ struct Config {
         bar_offset_z = clampf(bar_offset_z, -0.5f, 2.5f);
         bar_yaw_deg = ((bar_yaw_deg % 360) + 360) % 360;
         bar_yaw_deg = (bar_yaw_deg / 90) * 90;
+        siren_volume_pct = clampi(siren_volume_pct, 0, 100);
         synth_volume = clampf(synth_volume, 0.0f, 0.8f);
         synth_music_volume = clampf(synth_music_volume, 0.0f, 0.4f);
+        ui_opacity_pct = clampi(ui_opacity_pct, 40, 100);
         modshop_radius_m = clampf(modshop_radius_m, 10.0f, 60.0f);
 
         scan_interval_s = clampf(scan_interval_s, 0.15f, 2.0f);
@@ -228,7 +240,10 @@ inline void writeString(const char* path, const char* sec, const char* key, cons
 inline void loadConfig(Config& cfg, const std::string& path) {
     const char* p = path.c_str();
     cfg.menu_key = ini_detail::readInt(p, "Controls", "MenuKeyVK", cfg.menu_key);
+    cfg.strobe_key = ini_detail::readInt(p, "Controls", "StrobeShiftKeyVK", cfg.strobe_key);
     cfg.yield_toggle_key = ini_detail::readInt(p, "Controls", "YieldToggleCtrlKeyVK", cfg.yield_toggle_key);
+    cfg.pad_menu_mod = ini_detail::readInt(p, "Controls", "PadMenuMod", cfg.pad_menu_mod);
+    cfg.pad_menu_btn = ini_detail::readInt(p, "Controls", "PadMenuBtn", cfg.pad_menu_btn);
 
     cfg.strobe_color = ini_detail::readInt(p, "Lights", "StrobeColor", cfg.strobe_color);
     cfg.strobe_pattern = ini_detail::readInt(p, "Lights", "StrobePattern", cfg.strobe_pattern);
@@ -244,13 +259,16 @@ inline void loadConfig(Config& cfg, const std::string& path) {
     cfg.ignore_cops_in_siren_car = ini_detail::readBool(p, "Stealth", "IgnoreCopsInSirenCar", cfg.ignore_cops_in_siren_car);
 
     cfg.synth_audio_fallback = ini_detail::readBool(p, "Audio", "SynthFallback", cfg.synth_audio_fallback);
+    cfg.radio_friendly_siren = ini_detail::readBool(p, "Audio", "RadioFriendlySiren", cfg.radio_friendly_siren);
     cfg.keep_radio_accessible = ini_detail::readBool(p, "Audio", "KeepRadioAccessible", cfg.keep_radio_accessible);
     cfg.duck_siren_for_music = ini_detail::readBool(p, "Audio", "DuckSirenForMusic", cfg.duck_siren_for_music);
     cfg.synth_tone = ini_detail::readInt(p, "Audio", "SynthTone", cfg.synth_tone);
+    cfg.siren_volume_pct = ini_detail::readInt(p, "Audio", "SirenVolumePct", cfg.siren_volume_pct);
     cfg.synth_volume = ini_detail::readFloat(p, "Audio", "SynthVolume", cfg.synth_volume);
     cfg.synth_music_volume = ini_detail::readFloat(p, "Audio", "SynthMusicVolume", cfg.synth_music_volume);
 
     cfg.use_native_popup = ini_detail::readBool(p, "UI", "UseNativePopup", cfg.use_native_popup);
+    cfg.ui_opacity_pct = ini_detail::readInt(p, "UI", "OpacityPct", cfg.ui_opacity_pct);
     cfg.modshop_prompt = ini_detail::readBool(p, "ModShop", "ShowPrompt", cfg.modshop_prompt);
     cfg.customs_only_install = ini_detail::readBool(p, "ModShop", "CustomsOnlyInstall", cfg.customs_only_install);
     cfg.modshop_radius_m = ini_detail::readFloat(p, "ModShop", "PromptRadiusM", cfg.modshop_radius_m);
@@ -278,7 +296,10 @@ inline void loadConfig(Config& cfg, const std::string& path) {
 inline void saveConfig(const Config& cfg, const std::string& path) {
     const char* p = path.c_str();
     ini_detail::writeInt(p, "Controls", "MenuKeyVK", cfg.menu_key);
+    ini_detail::writeInt(p, "Controls", "StrobeShiftKeyVK", cfg.strobe_key);
     ini_detail::writeInt(p, "Controls", "YieldToggleCtrlKeyVK", cfg.yield_toggle_key);
+    ini_detail::writeInt(p, "Controls", "PadMenuMod", cfg.pad_menu_mod);
+    ini_detail::writeInt(p, "Controls", "PadMenuBtn", cfg.pad_menu_btn);
 
     ini_detail::writeInt(p, "Lights", "StrobeColor", cfg.strobe_color);
     ini_detail::writeInt(p, "Lights", "StrobePattern", cfg.strobe_pattern);
@@ -294,13 +315,16 @@ inline void saveConfig(const Config& cfg, const std::string& path) {
     ini_detail::writeBool(p, "Stealth", "IgnoreCopsInSirenCar", cfg.ignore_cops_in_siren_car);
 
     ini_detail::writeBool(p, "Audio", "SynthFallback", cfg.synth_audio_fallback);
+    ini_detail::writeBool(p, "Audio", "RadioFriendlySiren", cfg.radio_friendly_siren);
     ini_detail::writeBool(p, "Audio", "KeepRadioAccessible", cfg.keep_radio_accessible);
     ini_detail::writeBool(p, "Audio", "DuckSirenForMusic", cfg.duck_siren_for_music);
     ini_detail::writeInt(p, "Audio", "SynthTone", cfg.synth_tone);
+    ini_detail::writeInt(p, "Audio", "SirenVolumePct", cfg.siren_volume_pct);
     ini_detail::writeFloat(p, "Audio", "SynthVolume", cfg.synth_volume);
     ini_detail::writeFloat(p, "Audio", "SynthMusicVolume", cfg.synth_music_volume);
 
     ini_detail::writeBool(p, "UI", "UseNativePopup", cfg.use_native_popup);
+    ini_detail::writeInt(p, "UI", "OpacityPct", cfg.ui_opacity_pct);
     ini_detail::writeBool(p, "ModShop", "ShowPrompt", cfg.modshop_prompt);
     ini_detail::writeBool(p, "ModShop", "CustomsOnlyInstall", cfg.customs_only_install);
     ini_detail::writeFloat(p, "ModShop", "PromptRadiusM", cfg.modshop_radius_m);
@@ -349,6 +373,77 @@ inline const char* synthToneName(int idx) {
         case SynthTone::Yelp:   return "Yelp";
         case SynthTone::Phaser: return "Phaser";
         default:                return "Wail";
+    }
+}
+
+inline const char* padModName(int idx) {
+    switch (idx) {
+        case 0:  return "R1 / RB";
+        case 1:  return "L1 / LB";
+        case 2:  return "L1 + R1";
+        case 3:  return "None";
+        default: return "R1 / RB";
+    }
+}
+
+inline const char* padBtnName(int idx) {
+    switch (idx) {
+        case 0:  return "D-pad Down";
+        case 1:  return "D-pad Up";
+        case 2:  return "D-pad Left";
+        case 3:  return "D-pad Right";
+        case 4:  return "Tri / Y";
+        case 5:  return "Sq / X";
+        case 6:  return "Opt / Start";
+        case 7:  return "Share / Back";
+        default: return "D-pad Down";
+    }
+}
+
+inline std::string vkKeyName(int vk) {
+    if (vk >= 'A' && vk <= 'Z') {
+        return std::string(1, static_cast<char>(vk));
+    }
+    if (vk >= '0' && vk <= '9') {
+        return std::string(1, static_cast<char>(vk));
+    }
+    if (vk >= VK_F1 && vk <= VK_F12) {
+        return std::string("F") + std::to_string(vk - VK_F1 + 1);
+    }
+    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) {
+        return std::string("Num ") + std::to_string(vk - VK_NUMPAD0);
+    }
+    switch (vk) {
+        case VK_HOME:      return "Home";
+        case VK_END:       return "End";
+        case VK_DELETE:    return "Delete";
+        case VK_PRIOR:     return "PgUp";
+        case VK_NEXT:      return "PgDn";
+        case VK_TAB:       return "Tab";
+        case VK_SPACE:     return "Space";
+        case VK_CAPITAL:   return "CapsLock";
+        case VK_PAUSE:     return "Pause";
+        case VK_SCROLL:    return "ScrollLk";
+        case VK_OEM_4:     return "[";
+        case VK_OEM_6:     return "]";
+        case VK_OEM_5:     return "\\";
+        case VK_OEM_1:     return ";";
+        case VK_OEM_7:     return "'";
+        case VK_OEM_COMMA: return ",";
+        case VK_OEM_PERIOD:return ".";
+        case VK_OEM_2:     return "/";
+        case VK_OEM_MINUS: return "-";
+        case VK_OEM_PLUS:  return "=";
+        case VK_MULTIPLY:  return "Num *";
+        case VK_ADD:       return "Num +";
+        case VK_SUBTRACT:  return "Num -";
+        case VK_DIVIDE:    return "Num /";
+        case VK_DECIMAL:   return "Num .";
+        default: {
+            char buf[16];
+            std::snprintf(buf, sizeof(buf), "VK 0x%02X", vk & 0xFF);
+            return std::string(buf);
+        }
     }
 }
 

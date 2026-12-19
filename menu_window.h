@@ -1,6 +1,6 @@
-// SirenMod - Compact non-activating Win32 popup menu window (no fullscreen overlay).
-// Avoids ViceHook 0.3.2's fullscreen 1920x1080 layered overlay window, which triggers
-// black screens with VODKA / MFG-Unlocker DLSS Frame Generation.
+// SirenMod - Compact translucent Win32 popup menu window (VODKA 0.8.1 style).
+// Runs on a dedicated UI thread off GTA VI's script fiber and avoids ViceHook 0.3.2's
+// fullscreen 1920x1080 layered overlay window.
 #pragma once
 
 #include <string>
@@ -17,6 +17,8 @@ struct Row {
 struct FrameData {
     std::string title;
     std::string subtitle;
+    std::string statusBadge; // e.g. "SIREN ON", "READY", "OFF"
+    bool statusOn = false;
     int activeTab = 0;
     std::string tab0Label;
     std::string tab1Label;
@@ -24,6 +26,7 @@ struct FrameData {
     std::string footer1;
     std::string footer2;
     std::string toast; // optional inline toast inside popup
+    int opacityPercent = 82; // 40..100
 };
 
 void show(const FrameData& data);
