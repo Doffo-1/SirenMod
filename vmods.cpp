@@ -519,11 +519,11 @@ int removeNativeSiren(const Vehicle& veh, const std::vector<uint32_t>& extraHash
             }
         }
     }
-    // 4. Known slot names & caller-supplied extra hashes (including their resolved slots).
+    // 4. Known slot names & caller-supplied extra hashes (avoid blindly resolving shared slot 0x3B15E7E2).
     removeModItem(veh, joaat("siren"));
     removeModItem(veh, joaat("lights_roof"));
     for (uint32_t h : extraHashes) {
-        if (removeModItemAndSlot(veh, h)) ++calls;
+        if (removeModItem(veh, h)) ++calls;
     }
 
     int remaining = 0;

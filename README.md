@@ -1,4 +1,4 @@
-# SirenMod.asi v1.3.3 — Roof Customisation Sirens & Integrated SirenYield
+# SirenMod.asi v1.3.4 — Roof Customisation Sirens & Integrated SirenYield
 
 A native x64 `.asi` mod for **GTA VI Xbox Series `1.0.2.1`** running on **VODKA** (`ViceHook 0.3.2` / newer `ViceHook` / `VISE`).
 
@@ -13,6 +13,11 @@ Additional thanks to the open-source GTA VI modding community whose docs and SDK
 - [ViceHook](https://github.com/0x000NULL/vicehook) — `.asi` script hook & native ABI
 - [VISE](https://github.com/letilav0/VISE) — verified `1.0.2.1` native hashes & RE documentation
 - [Kerosene](https://github.com/ACDevkit/Kerosene) — vehicle mod component & siren part research
+
+## What's New in v1.3.4
+
+- **Fixed shared slot `0x3B15E7E2` removal bug**: v1.3.3 called `removeModItemAndSlot` on uninstalled `cmn_siren_roofbar*` items, which resolved shared slot `0x3B15E7E2`, stripping hood/body part `0x17BE2B92` and one of the 4 siren parts on every install. v1.3.4 now inspects the vehicle's live mod parts first and only removes legacy lightbar hashes that are actually installed.
+- **`Reset All Settings to Default` button** in **Yield / Shops**: resets all settings to clean defaults (`SynthFallback=0`, `DuckSirenForMusic=0`, `SynthTone=0` Wail, `ShowHud=0`, `UseNativePopup=1`, default strobe/roof offsets), unmutes the native cruiser siren, stops synth audio, and saves `mods\SirenMod.ini`.
 
 ## What's New in v1.3.3
 
@@ -80,9 +85,9 @@ Additional thanks to the open-source GTA VI modding community whose docs and SDK
 
 ## Installation
 
-Download **`SirenMod-v1.3.3.zip`** from **[Releases](https://github.com/Doffo-1/SirenMod/releases/latest)** (or `dist\SirenMod-v1.3.3.zip`) and extract it **directly into your VODKA `mods\` folder** (so `SirenMod.asi` sits at `vodka-win64\mods\SirenMod.asi`).
+Download **`SirenMod-v1.3.4.zip`** from **[Releases](https://github.com/Doffo-1/SirenMod/releases/latest)** (or `dist\SirenMod-v1.3.4.zip`) and extract it **directly into your VODKA `mods\` folder** (so `SirenMod.asi` sits at `vodka-win64\mods\SirenMod.asi`).
 1. Remove or disable any standalone `scripts\siren-yield.luau` if you had Make Way installed separately, so SirenYield doesn't run twice.
-2. Launch the game and check `mods\ViceHook.log` for `[SirenMod] loaded v1.3.3 ... popup=1`.
+2. Launch the game and check `mods\ViceHook.log` for `[SirenMod] loaded v1.3.4 ... popup=1`.
 3. Settings and crash-guard states are auto-saved to `mods\SirenMod.ini`.
 
 ## Build & Self-Test

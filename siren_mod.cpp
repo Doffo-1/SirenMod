@@ -457,23 +457,26 @@ void getSafeRoofOffset(float* outRoofZ, float* outHalfWidth) {
 }
 
 void removeLegacyModSlotRoofBars(const Vehicle& veh, VehicleSirenState& st) {
-    // Removes any old addPart-fitted cmn_siren_roofbar* / round_* mod items AND their
-    // resolved slot hashes (which clip into the door/origin on non-police sports cars
-    // and can remain stuck across restarts or older versions of SirenMod).
-    static const char* kOldBars[] = {
-        "cmn_siren_roofbar1_01", "cmn_siren_roofbar1_02", "cmn_siren_roofbar1_02_tinted_rb",
-        "cmn_siren_roofbar1_03", "cmn_siren_roofbar1_04", "cmn_siren_roofbar1_05",
-        "cmn_siren_roofbar1_06", "cmn_siren_roofbar2_01", "cmn_siren_roofbar2_02",
-        "cmn_siren_roofbar2_03", "cmn_siren_roofbar2_04", "cmn_siren_roofbar3_01",
-        "cmn_siren_roofbar3_02", "cmn_siren_roof_round_01_am", "cmn_siren_roof_round_02_am",
-        "cmn_siren_roof_round_01_rb", "cmn_siren_roof_round_01_bl", "cmn_siren_roof_round_01_rd",
-        "cmn_siren_roof_round_02_rd", "cmn_siren_roof_round_02_bl", "cmn_siren_roof_round_02_rb",
-    };
-    for (const char* name : kOldBars) {
-        vmods::removeModItemAndSlot(veh, joaat(name));
+    // Only remove cmn_siren_* lightbars that are ACTUALLY currently installed on this vehicle.
+    // Blindly calling removeModItemAndSlot on uninstalled cmn_siren_roofbar* items resolves
+    // shared slot 0x3B15E7E2, which rips off the car's own hood/body part (0x17BE2B92) and
+    // can knock out one of the 4 native siren parts!
+    vmods::Info info{};
+    std::vector<vmods::Part> now;
+    if (vmods::inspect(veh, &info) && info.compC1E && vmods::readParts(info, &now)) {
+        for (const auto& p : now) {
+            bool isCoreSiren = false;
+            for (uint32_t sh : vmods::kSirenParts) {
+                if (p.hash == sh) { isCoreSiren = true; break; }
+            }
+            if (!isCoreSiren && vmods::isSirenOrLightbarHash(p.hash)) {
+                logf("[SirenMod] vmods: removing installed legacy lightbar 0x%08X", p.hash);
+                vmods::removeModItemAndSlot(veh, p.hash);
+            }
+        }
     }
     for (uint32_t h : st.fittedRoofHashes) {
-        vmods::removeModItemAndSlot(veh, h);
+        vmods::removeModItem(veh, h);
     }
     st.fittedRoofHashes.clear();
 }
@@ -875,6 +878,7 @@ std::vector<MenuRow> buildMenuRows(const Vehicle& veh) {
         rows.push_back({"Menu Renderer", g_cfg.use_native_popup ? "Compact Popup" : "In-Game Overlay", 319, -1});
         rows.push_back({"Customs Shops Only Install", g_cfg.customs_only_install ? "ON" : "OFF", 311, -1});
         rows.push_back({"Save Current Spot as Customs", "Add", 312, -1});
+        rows.push_back({"Reset All Settings to Default", "Reset", 320, -1});
         rows.push_back({"Debug Log to ViceHook.log", g_cfg.debug_log ? "ON" : "OFF", 310, -1});
     }
 
@@ -1132,6 +1136,23 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
                  g_cfg.use_native_popup ? "Compact Popup" : "In-Game Overlay");
             configDirty = true;
             break;
+        case 320: { // Reset All Settings to Default (restores real cop cruiser siren, turns off synth/duck/HUD)
+            if (dir != 0) break;
+            g_cfg = Config{};
+            if (g_lastMutedVeh.valid()) {
+                setNativeSirenMuted(g_lastMutedVeh, false);
+                g_lastMutedVeh = Vehicle{};
+            }
+            if (veh.valid()) {
+                setNativeSirenMuted(veh, false);
+            }
+            g_lastRadioDuckApplied = false;
+            audio::setState(false, g_cfg.synth_tone, g_cfg.synth_volume);
+            saveConfig(g_cfg, g_iniPath);
+            logf("[SirenMod] settings: reset all settings to default (SynthFallback=0, DuckSirenForMusic=0, ShowHud=0, popup=1)");
+            showBanner("All settings reset to default (real cop siren restored!)", 3.0);
+            break;
+        }
         default:
             if (row.barIdx >= 0 && dir == 0) {
                 if (!veh.valid()) { showBanner("Get inside a vehicle first"); break; }
@@ -1399,7 +1420,7 @@ void scriptMain() {
         g_vh.keyboardHandlerRegister(onKeyboard);
     }
 
-    logf("[SirenMod] loaded v1.3.3 (game=%u, supported1021=%d, F8/R1+Down=Roof Sirens, Ctrl+J=SirenYield, Shift+J=Strobe, popup=%d)",
+    logf("[SirenMod] loaded v1.3.4 (game=%u, supported1021=%d, F8/R1+Down=Roof Sirens, Ctrl+J=SirenYield, Shift+J=Strobe, popup=%d)",
          g_vh.getGameVersion ? g_vh.getGameVersion() : 0u,
          vmods::isSupportedBuild() ? 1 : 0,
          g_cfg.use_native_popup ? 1 : 0);
