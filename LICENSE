@@ -1,0 +1,36 @@
+MIT License
+
+Copyright (c) 2026 Doffo-1
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+Third-Party Notices
+
+1. SirenYield (integrated C++20 port of Make Way / siren-yield.luau)
+   Original project: https://github.com/nilszh/make-way
+   MIT License — Copyright (c) 2026 nilszh
+   Huge thanks to nilszh for creating the original Make Way script, traffic
+   yielding algorithm, native array layout handling, and crash-guard design.
+
+2. GTA VI 1.0.2.1 research, native mappings, and mod-component offsets
+   - ViceHook SDK: https://github.com/0x000NULL/vicehook
+   - VISE (VI Script Extender): https://github.com/letilav0/VISE
+   - Kerosene: https://github.com/ACDevkit/Kerosene

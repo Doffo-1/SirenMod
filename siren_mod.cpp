@@ -1,0 +1,1064 @@
+// SirenMod.asi - Roof Customisation Sirens & Integrated SirenYield for GTA VI 1.0.2.1 (VODKA / ViceHook / VISE)
+// Features:
+//   - Mod Shop Roof Customisation menu (F8, or controller RB + D-pad Down), auto-prompts at Vice City/Leonida auto shops.
+//   - Installs the 4 verified native GTA VI siren mod-item parts onto ANY vehicle or motorbike (real horn-toggled siren).
+//   - Discovers and installs physical roof lightbar/beacon mod items from g_ModItemCatalog when present.
+//   - Real 3D dynamic roof strobe lights (DRAW_LIGHT_WITH_RANGE positioned via GET_MODEL_DIMENSIONS) + wig-wag headlights/indicators.
+//   - Optional WinMM synthesized siren audio fallback (ONLY plays when native siren audio is NOT active).
+//   - Integrated SirenYield (Make Way v1.0) native C++20 engine with crash guards and Ctrl+J toggle.
+
+#include "config.h"
+#include "siren_audio.h"
+#include "siren_yield.h"
+#include "vh_api.h"
+#include "vmods.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#pragma comment(lib, "winmm.lib")
+
+namespace sm {
+
+ViceHookApi g_vh{};
+
+namespace {
+
+HMODULE g_module = nullptr;
+std::string g_iniPath;
+Config g_cfg;
+
+// Input flags set in keyboard handler, consumed on script thread.
+std::atomic<bool> g_keyMenu{false};
+std::atomic<bool> g_keyUp{false};
+std::atomic<bool> g_keyDown{false};
+std::atomic<bool> g_keyLeft{false};
+std::atomic<bool> g_keyRight{false};
+std::atomic<bool> g_keyEnter{false};
+std::atomic<bool> g_keyBack{false};
+std::atomic<bool> g_keyTabPrev{false};
+std::atomic<bool> g_keyTabNext{false};
+std::atomic<bool> g_keyYieldToggle{false};
+std::atomic<bool> g_keyStrobeToggle{false};
+std::atomic<bool> g_stopRequested{false};
+
+// Verified GTA VI Customs / Vehicle Mod Shops ONLY (Pay 'n' Spray, paint/vinyl, body/repair shops excluded).
+struct ModShopLoc {
+    const char* name;
+    float x;
+    float y;
+};
+constexpr ModShopLoc kModShops[] = {
+    {"Lowballers Customs",         -2243.9f,   287.8f}, // Balsero, Vice City (Lowriders)
+    {"Rideout Customs",             -870.0f,   972.5f}, // Crosstown, Vice City (Donks)
+    {"Stockyard Speedshop",         -241.5f,  1953.8f}, // Stockyard, Vice City (Hot Rods)
+    {"Euroform Automotive",        -1164.0f,  -119.0f}, // Little Cuba, Vice City (Luxury Cars)
+    {"Capri Classic",              -6633.5f,  -136.5f}, // Capri (Muscle Cars)
+    {"One-Eyed Willie's Customs",  -1842.7f,  5649.9f}, // North Leonard County (Off-Road)
+    {"Two Wheel Fury Motorsports", -2064.1f, -2109.7f}, // Southside, Vice City (Sports Bikes)
+};
+
+// User-saved extra Customs shops (e.g. Vice Auto Customs, Coastal Auto Care, Wasteland Off-Road,
+// Dirt Merchants, Ledford Motorcycle Workshop, Whisler Motorsport) persisted in [ExtraShops].
+struct ExtraShopLoc {
+    std::string name;
+    float x = 0.0f;
+    float y = 0.0f;
+};
+std::vector<ExtraShopLoc> g_extraShops;
+
+void loadExtraShops() {
+    g_extraShops.clear();
+    const int count = ini_detail::readInt(g_iniPath.c_str(), "ExtraShops", "Count", 0);
+    for (int i = 0; i < count && i < 32; ++i) {
+        char kName[32], kX[32], kY[32];
+        std::snprintf(kName, sizeof(kName), "Shop%d_Name", i);
+        std::snprintf(kX, sizeof(kX), "Shop%d_X", i);
+        std::snprintf(kY, sizeof(kY), "Shop%d_Y", i);
+        std::string name = ini_detail::readString(g_iniPath.c_str(), "ExtraShops", kName, "");
+        if (name.empty()) continue;
+        float x = ini_detail::readFloat(g_iniPath.c_str(), "ExtraShops", kX, 0.0f);
+        float y = ini_detail::readFloat(g_iniPath.c_str(), "ExtraShops", kY, 0.0f);
+        g_extraShops.push_back({name, x, y});
+    }
+    if (!g_extraShops.empty()) {
+        logf("[SirenMod] loaded %d extra Customs shop(s) from INI", static_cast<int>(g_extraShops.size()));
+    }
+}
+
+void addCurrentSpotAsExtraShop(const Vehicle& veh) {
+    if (!veh.valid() || !g_vh.nativeExists(natives::GET_ENTITY_COORDS)) return;
+    if (g_extraShops.size() >= 32) return;
+    const Vector3 pos = invoke<Vector3>(natives::GET_ENTITY_COORDS, veh, true);
+    const int idx = static_cast<int>(g_extraShops.size());
+    char nameBuf[64], kName[32], kX[32], kY[32];
+    std::snprintf(nameBuf, sizeof(nameBuf), "Custom Shop #%d", idx + 1);
+    std::snprintf(kName, sizeof(kName), "Shop%d_Name", idx);
+    std::snprintf(kX, sizeof(kX), "Shop%d_X", idx);
+    std::snprintf(kY, sizeof(kY), "Shop%d_Y", idx);
+    g_extraShops.push_back({nameBuf, pos.x, pos.y});
+    ini_detail::writeInt(g_iniPath.c_str(), "ExtraShops", "Count", static_cast<int>(g_extraShops.size()));
+    ini_detail::writeString(g_iniPath.c_str(), "ExtraShops", kName, nameBuf);
+    ini_detail::writeFloat(g_iniPath.c_str(), "ExtraShops", kX, pos.x);
+    ini_detail::writeFloat(g_iniPath.c_str(), "ExtraShops", kY, pos.y);
+    logf("[SirenMod] saved extra Customs shop '%s' at (%.1f, %.1f)", nameBuf, pos.x, pos.y);
+}
+
+struct EntityKey {
+    uint64_t a = 0, b = 0;
+    bool operator==(const EntityKey& o) const { return a == o.a && b == o.b; }
+};
+struct EntityKeyHash {
+    size_t operator()(const EntityKey& k) const noexcept {
+        uint64_t x = k.a ^ (k.b * 0x9E3779B97F4A7C15ull);
+        x ^= x >> 31;
+        return static_cast<size_t>(x);
+    }
+};
+
+struct VehicleSirenState {
+    bool strobeArmed = false;      // roof 3D lights follow siren (or forced on)
+    bool strobeForceOn = false;    // manual strobe-only mode (for cars without native siren)
+    std::vector<uint32_t> fittedRoofHashes;
+    bool lightsCurrentlyOverridden = false;
+};
+
+std::unordered_map<EntityKey, VehicleSirenState, EntityKeyHash> g_vehStates;
+
+// Persistent crash-guard slots for optional strobe light natives (saved under [Guard] in SirenMod.ini)
+enum class LightGuard : int {
+    OffsetWorld = 0,
+    DrawLight = 1,
+    Fullbeam = 2,
+    Indicator = 3,
+    Count = 4
+};
+enum class LightGuardState : int { Untested = 0, Ok = 1, Broken = 2 };
+LightGuardState g_lightGuards[static_cast<int>(LightGuard::Count)] = {};
+
+const char* lightGuardName(LightGuard id) {
+    switch (id) {
+        case LightGuard::OffsetWorld: return "GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS";
+        case LightGuard::DrawLight:   return "DRAW_LIGHT_WITH_RANGE";
+        case LightGuard::Fullbeam:    return "SET_VEHICLE_FULLBEAM";
+        case LightGuard::Indicator:   return "SET_VEHICLE_INDICATOR_LIGHTS";
+        default:                      return "UNKNOWN";
+    }
+}
+
+void initLightGuards() {
+    for (int i = 0; i < static_cast<int>(LightGuard::Count); ++i) {
+        const auto id = static_cast<LightGuard>(i);
+        std::string s = ini_detail::readString(g_iniPath.c_str(), "Guard", lightGuardName(id), "untested");
+        if (s == "pending") {
+            s = "broken";
+            ini_detail::writeString(g_iniPath.c_str(), "Guard", lightGuardName(id), "broken");
+            logf("[SirenMod] guard: %s faulted last time; keeping disabled", lightGuardName(id));
+        }
+        if (s == "ok") g_lightGuards[i] = LightGuardState::Ok;
+        else if (s == "broken") g_lightGuards[i] = LightGuardState::Broken;
+        else g_lightGuards[i] = LightGuardState::Untested;
+    }
+}
+
+bool lightGuardBegin(LightGuard id, uint64_t hash) {
+    auto& st = g_lightGuards[static_cast<int>(id)];
+    if (st == LightGuardState::Broken) return false;
+    if (!g_vh.nativeExists(hash)) {
+        st = LightGuardState::Broken;
+        ini_detail::writeString(g_iniPath.c_str(), "Guard", lightGuardName(id), "broken");
+        return false;
+    }
+    if (st == LightGuardState::Untested) {
+        ini_detail::writeString(g_iniPath.c_str(), "Guard", lightGuardName(id), "pending");
+        logf("[SirenMod] guard: first call of %s", lightGuardName(id));
+    }
+    return true;
+}
+
+void lightGuardOk(LightGuard id) {
+    auto& st = g_lightGuards[static_cast<int>(id)];
+    if (st != LightGuardState::Ok) {
+        st = LightGuardState::Ok;
+        ini_detail::writeString(g_iniPath.c_str(), "Guard", lightGuardName(id), "ok");
+        logf("[SirenMod] guard: %s -> ok", lightGuardName(id));
+    }
+}
+
+// UI state
+bool g_menuOpen = false;
+int g_menuTab = 0; // 0 = Roof Sirens, 1 = SirenYield
+int g_menuSel = 0;
+double g_clock = 0.0;
+double g_lastTickMs = 0.0;
+double g_bannerUntil = 0.0;
+std::string g_bannerText;
+WORD g_prevPadButtons = 0;
+bool g_prevFullbeamPhase = false;
+bool g_hasCachedSirenCheck = false;
+Vehicle g_cachedCheckVeh{};
+bool g_cachedHasNativeSiren = false;
+int g_cachedNativeSirenCount = 0;
+double g_nextSirenCheckAt = 0.0;
+bool g_cachedHasRoof = false;
+const char* g_nearbyShop = nullptr;
+double g_nextShopCheckAt = 0.0;
+double g_strobeTimer = 0.0;
+int g_strobeStep = 0;
+Vehicle g_lastOverrideVeh{};
+
+void showBanner(const std::string& text, double seconds = 2.4) {
+    g_bannerText = text;
+    g_bannerUntil = g_clock + seconds;
+    // Use ViceHook's single toast when menu is closed; draw our top-left banner when open
+    // to avoid showing duplicate notifications simultaneously.
+    if (!g_menuOpen && g_vh.showNotification) {
+        g_vh.showNotification(text.c_str());
+    }
+}
+
+void onKeyboard(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL wasDownBefore, BOOL isUpNow) {
+    if (isUpNow || wasDownBefore) return;
+    const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+    const bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+
+    if (key == static_cast<DWORD>(g_cfg.menu_key)) {
+        g_keyMenu.store(true, std::memory_order_relaxed);
+        return;
+    }
+    if (ctrl && key == static_cast<DWORD>(g_cfg.yield_toggle_key)) {
+        g_keyYieldToggle.store(true, std::memory_order_relaxed);
+        return;
+    }
+    if (shift && key == static_cast<DWORD>(g_cfg.strobe_key)) {
+        g_keyStrobeToggle.store(true, std::memory_order_relaxed);
+        return;
+    }
+    if (!g_menuOpen) return;
+
+    switch (key) {
+        case VK_UP:     case 'W': g_keyUp.store(true, std::memory_order_relaxed); break;
+        case VK_DOWN:   case 'S': g_keyDown.store(true, std::memory_order_relaxed); break;
+        case VK_LEFT:   case 'A': g_keyLeft.store(true, std::memory_order_relaxed); break;
+        case VK_RIGHT:  case 'D': g_keyRight.store(true, std::memory_order_relaxed); break;
+        case VK_RETURN: case 'E': g_keyEnter.store(true, std::memory_order_relaxed); break;
+        case VK_BACK:   case VK_ESCAPE: g_keyBack.store(true, std::memory_order_relaxed); break;
+        case 'Q':                 g_keyTabPrev.store(true, std::memory_order_relaxed); break;
+        case VK_TAB:              g_keyTabNext.store(true, std::memory_order_relaxed); break;
+        default: break;
+    }
+}
+
+void getStrobeRGB(int colorIdx, int* r1, int* g1, int* b1, int* r2, int* g2, int* b2) {
+    switch (static_cast<StrobeColor>(colorIdx)) {
+        case StrobeColor::BlueBlue:
+            *r1 = 25; *g1 = 90;  *b1 = 255;
+            *r2 = 25; *g2 = 130; *b2 = 255;
+            break;
+        case StrobeColor::RedWhite:
+            *r1 = 255; *g1 = 25;  *b1 = 25;
+            *r2 = 255; *g2 = 245; *b2 = 225;
+            break;
+        case StrobeColor::Amber:
+            *r1 = 255; *g1 = 155; *b1 = 10;
+            *r2 = 255; *g2 = 195; *b2 = 35;
+            break;
+        case StrobeColor::RedBlue:
+        default:
+            *r1 = 255; *g1 = 20;  *b1 = 25;
+            *r2 = 20;  *g2 = 95;  *b2 = 255;
+            break;
+    }
+}
+
+void clearVehicleLightOverrides(const Vehicle& veh) {
+    if (!veh.valid()) return;
+    if (g_vh.nativeExists(natives::DOES_ENTITY_EXIST) && !invoke<bool>(natives::DOES_ENTITY_EXIST, veh)) return;
+    if (g_lightGuards[static_cast<int>(LightGuard::Fullbeam)] == LightGuardState::Ok &&
+        g_vh.nativeExists(natives::SET_VEHICLE_FULLBEAM)) {
+        invoke<void>(natives::SET_VEHICLE_FULLBEAM, veh, false);
+    }
+    if (g_lightGuards[static_cast<int>(LightGuard::Indicator)] == LightGuardState::Ok &&
+        g_vh.nativeExists(natives::SET_VEHICLE_INDICATOR_LIGHTS)) {
+        invoke<void>(natives::SET_VEHICLE_INDICATOR_LIGHTS, veh, 0, false);
+        invoke<void>(natives::SET_VEHICLE_INDICATOR_LIGHTS, veh, 1, false);
+    }
+}
+
+void getSafeRoofOffset(float* outRoofZ, float* outHalfWidth) {
+    // Safe fixed local-space roof baseline (GET_MODEL_DIMENSIONS 0x2FAB58182347222A
+    // faulted with 0xC0000005 under ViceHook 0.3.2 on 1.0.2.1 and is removed).
+    // Fine-tune per vehicle with Roof Light Height Offset in the F8 menu.
+    *outRoofZ = 1.25f;
+    *outHalfWidth = 0.45f;
+}
+
+const char* findNearbyModShop(const Vehicle& veh) {
+    if (!veh.valid() || !g_vh.nativeExists(natives::GET_ENTITY_COORDS)) return nullptr;
+    const Vector3 pos = invoke<Vector3>(natives::GET_ENTITY_COORDS, veh, true);
+    const float r2 = g_cfg.modshop_radius_m * g_cfg.modshop_radius_m;
+    for (const auto& s : kModShops) {
+        const float dx = pos.x - s.x;
+        const float dy = pos.y - s.y;
+        if ((dx * dx + dy * dy) <= r2) {
+            return s.name;
+        }
+    }
+    for (const auto& s : g_extraShops) {
+        const float dx = pos.x - s.x;
+        const float dy = pos.y - s.y;
+        if ((dx * dx + dy * dy) <= r2) {
+            return s.name.c_str();
+        }
+    }
+    return nullptr;
+}
+
+void updateVehicleRoofStatus(const Vehicle& veh, bool force = false) {
+    if (!veh.valid()) {
+        g_hasCachedSirenCheck = false;
+        g_cachedHasNativeSiren = false;
+        g_cachedNativeSirenCount = 0;
+        g_cachedHasRoof = false;
+        return;
+    }
+    if (!force && g_hasCachedSirenCheck && veh == g_cachedCheckVeh && g_clock < g_nextSirenCheckAt) {
+        return;
+    }
+    g_cachedCheckVeh = veh;
+    g_hasCachedSirenCheck = true;
+    g_nextSirenCheckAt = g_clock + 1.0;
+    g_cachedHasNativeSiren = vmods::hasNativeSiren(veh, &g_cachedNativeSirenCount);
+    g_cachedHasRoof = g_vh.nativeExists(natives::DOES_VEHICLE_HAVE_ROOF)
+                          ? invoke<bool>(natives::DOES_VEHICLE_HAVE_ROOF, veh)
+                          : true;
+}
+
+VehicleSirenState& getVehState(const Vehicle& veh) {
+    if (g_vehStates.size() > 64) {
+        for (auto it = g_vehStates.begin(); it != g_vehStates.end(); ) {
+            const Vehicle v{it->first.a, it->first.b};
+            if (g_vh.nativeExists(natives::DOES_ENTITY_EXIST) && !invoke<bool>(natives::DOES_ENTITY_EXIST, v)) {
+                it = g_vehStates.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    return g_vehStates[{veh.a, veh.b}];
+}
+
+void applyStrobeFrame(const Vehicle& veh, float dt, bool active) {
+    if (!active || !veh.valid()) {
+        if (g_lastOverrideVeh.valid()) {
+            clearVehicleLightOverrides(g_lastOverrideVeh);
+            auto it = g_vehStates.find({g_lastOverrideVeh.a, g_lastOverrideVeh.b});
+            if (it != g_vehStates.end()) it->second.lightsCurrentlyOverridden = false;
+            g_lastOverrideVeh = Vehicle{};
+        }
+        return;
+    }
+
+    if (g_lastOverrideVeh.valid() && g_lastOverrideVeh != veh) {
+        clearVehicleLightOverrides(g_lastOverrideVeh);
+    }
+    g_lastOverrideVeh = veh;
+    VehicleSirenState& st = getVehState(veh);
+
+    // Advance strobe pattern step
+    double stepPeriod = 0.14;
+    if (g_cfg.strobe_pattern == static_cast<int>(StrobePattern::DoubleFlash)) stepPeriod = 0.085;
+    else if (g_cfg.strobe_pattern == static_cast<int>(StrobePattern::WigWag)) stepPeriod = 0.18;
+    else if (g_cfg.strobe_pattern == static_cast<int>(StrobePattern::Sweep)) stepPeriod = 0.065;
+
+    g_strobeTimer += dt;
+    bool stepChanged = false;
+    if (g_strobeTimer >= stepPeriod) {
+        g_strobeTimer = 0.0;
+        g_strobeStep = (g_strobeStep + 1) % 8;
+        stepChanged = true;
+    }
+
+    bool leftOn = false, rightOn = false;
+    switch (static_cast<StrobePattern>(g_cfg.strobe_pattern)) {
+        case StrobePattern::DoubleFlash:
+            // L, off, L, off, R, off, R, off
+            leftOn  = (g_strobeStep == 0 || g_strobeStep == 2);
+            rightOn = (g_strobeStep == 4 || g_strobeStep == 6);
+            break;
+        case StrobePattern::WigWag:
+            leftOn  = (g_strobeStep % 2 == 0);
+            rightOn = (g_strobeStep % 2 == 1);
+            break;
+        case StrobePattern::Sweep:
+            // sweeping intensity across roof
+            leftOn  = (g_strobeStep >= 0 && g_strobeStep <= 3);
+            rightOn = (g_strobeStep >= 3 && g_strobeStep <= 6);
+            break;
+        case StrobePattern::Alternating:
+        default:
+            leftOn  = (g_strobeStep < 4);
+            rightOn = (g_strobeStep >= 4);
+            break;
+    }
+
+    if (g_cfg.strobe_dynamic_lights &&
+        lightGuardBegin(LightGuard::OffsetWorld, natives::GET_OFFSET_FROM_ENTITY_IN_WORLD) &&
+        lightGuardBegin(LightGuard::DrawLight, natives::DRAW_LIGHT_WITH_RANGE)) {
+        float roofZ = 1.25f, halfW = 0.45f;
+        getSafeRoofOffset(&roofZ, &halfW);
+        const float z = roofZ + g_cfg.strobe_height_offset;
+
+        int r1, g1, b1, r2, g2, b2;
+        getStrobeRGB(g_cfg.strobe_color, &r1, &g1, &b1, &r2, &g2, &b2);
+
+        if (leftOn) {
+            float xOff = -halfW;
+            if (g_cfg.strobe_pattern == static_cast<int>(StrobePattern::Sweep)) {
+                xOff = -halfW + (static_cast<float>(g_strobeStep) / 3.0f) * halfW;
+            }
+            const Vector3 lpos = invoke<Vector3>(natives::GET_OFFSET_FROM_ENTITY_IN_WORLD, veh,
+                                                 Vector3{xOff, 0.05f, z, 0.0f});
+            lightGuardOk(LightGuard::OffsetWorld);
+            invoke<void>(natives::DRAW_LIGHT_WITH_RANGE, lpos, r1, g1, b1,
+                         g_cfg.strobe_range, g_cfg.strobe_intensity);
+            lightGuardOk(LightGuard::DrawLight);
+        }
+        if (rightOn) {
+            float xOff = halfW;
+            if (g_cfg.strobe_pattern == static_cast<int>(StrobePattern::Sweep)) {
+                xOff = static_cast<float>(g_strobeStep - 3) / 3.0f * halfW;
+            }
+            const Vector3 rpos = invoke<Vector3>(natives::GET_OFFSET_FROM_ENTITY_IN_WORLD, veh,
+                                                 Vector3{xOff, 0.05f, z, 0.0f});
+            lightGuardOk(LightGuard::OffsetWorld);
+            invoke<void>(natives::DRAW_LIGHT_WITH_RANGE, rpos, r2, g2, b2,
+                         g_cfg.strobe_range, g_cfg.strobe_intensity);
+            lightGuardOk(LightGuard::DrawLight);
+        }
+    }
+
+    if (g_cfg.strobe_headlights && stepChanged) {
+        const bool fb = (leftOn && !rightOn);
+        if (fb != g_prevFullbeamPhase) {
+            g_prevFullbeamPhase = fb;
+            if (lightGuardBegin(LightGuard::Fullbeam, natives::SET_VEHICLE_FULLBEAM)) {
+                invoke<void>(natives::SET_VEHICLE_FULLBEAM, veh, fb);
+                lightGuardOk(LightGuard::Fullbeam);
+            }
+            if (lightGuardBegin(LightGuard::Indicator, natives::SET_VEHICLE_INDICATOR_LIGHTS)) {
+                // In GTA VI 1.0.2.1: turnSignal 0 = right, !=0 = left
+                invoke<void>(natives::SET_VEHICLE_INDICATOR_LIGHTS, veh, 1, leftOn);
+                invoke<void>(natives::SET_VEHICLE_INDICATOR_LIGHTS, veh, 0, rightOn);
+                lightGuardOk(LightGuard::Indicator);
+            }
+            st.lightsCurrentlyOverridden = true;
+        }
+    } else if (!g_cfg.strobe_headlights && st.lightsCurrentlyOverridden) {
+        clearVehicleLightOverrides(veh);
+        st.lightsCurrentlyOverridden = false;
+    }
+}
+
+struct MenuRow {
+    std::string label;
+    std::string value;
+    int actionId = 0;
+    int barIdx = -1;
+};
+
+std::vector<MenuRow> buildMenuRows(const Vehicle& veh) {
+    std::vector<MenuRow> rows;
+    const VehicleSirenState* st = nullptr;
+    if (veh.valid()) {
+        auto it = g_vehStates.find({veh.a, veh.b});
+        if (it != g_vehStates.end()) st = &it->second;
+    }
+
+    if (g_menuTab == 0) {
+        // Tab 0: Roof Customisation -> Sirens & Lightbars
+        rows.push_back({
+            "Install Native Siren (Horn Toggle)",
+            g_cachedHasNativeSiren ? "INSTALLED" : (g_cachedNativeSirenCount > 0 ? "PARTIAL" : "Install"),
+            100, -1
+        });
+
+        const auto& bars = vmods::discoverRoofLightbars();
+        for (size_t i = 0; i < bars.size(); ++i) {
+            bool fitted = false;
+            if (st) {
+                for (uint32_t fh : st->fittedRoofHashes) {
+                    if (fh == bars[i].hash) { fitted = true; break; }
+                }
+            }
+            rows.push_back({
+                std::string("Roof: ") + bars[i].label,
+                fitted ? "FITTED" : (bars[i].is_amber ? "Amber" : "Fit + Siren"),
+                200 + static_cast<int>(i), static_cast<int>(i)
+            });
+        }
+
+        const bool strobeOn = st && st->strobeForceOn;
+        rows.push_back({"Roof Strobe Lights (Any Vehicle)", strobeOn ? "ON" : "OFF", 101, -1});
+        rows.push_back({"Strobe Color", strobeColorName(g_cfg.strobe_color), 102, -1});
+        rows.push_back({"Strobe Pattern", strobePatternName(g_cfg.strobe_pattern), 103, -1});
+        rows.push_back({"Headlight Wig-Wag & Indicators", g_cfg.strobe_headlights ? "ON" : "OFF", 104, -1});
+        rows.push_back({"3D Dynamic Roof Glow", g_cfg.strobe_dynamic_lights ? "ON" : "OFF", 105, -1});
+
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%+.2f m", g_cfg.strobe_height_offset);
+        rows.push_back({"Roof Light Height Offset", buf, 106, -1});
+
+        rows.push_back({"Synth Audio Fallback", g_cfg.synth_audio_fallback ? "AUTO" : "OFF", 107, -1});
+        rows.push_back({"Synth Siren Tone", synthToneName(g_cfg.synth_tone), 108, -1});
+        rows.push_back({"Remove Siren & Roof Lightbar", "Reset", 109, -1});
+    } else {
+        // Tab 1: Integrated SirenYield (Make Way)
+        rows.push_back({"SirenYield (Make Way)", g_cfg.yield_enabled ? "ON" : "OFF", 300, -1});
+        rows.push_back({"HUD Status Line", g_cfg.yield_hud ? "ON" : "OFF", 301, -1});
+
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%.1f s", g_cfg.range_time_s);
+        rows.push_back({"Look-Ahead Time", buf, 302, -1});
+
+        std::snprintf(buf, sizeof(buf), "%.1f m", g_cfg.side_shift_m);
+        rows.push_back({"Yield Side Shift", buf, 303, -1});
+
+        rows.push_back({"Always Pull Right", g_cfg.always_right ? "ON" : "OFF", 304, -1});
+
+        std::snprintf(buf, sizeof(buf), "%.0f%%", g_cfg.slow_factor * 100.0f);
+        rows.push_back({"Same-Dir Slow Factor", buf, 305, -1});
+
+        rows.push_back({"Oncoming Traffic Yields", g_cfg.oncoming ? "ON" : "OFF", 306, -1});
+
+        std::snprintf(buf, sizeof(buf), "%.0f%%", g_cfg.oncoming_slow_factor * 100.0f);
+        rows.push_back({"Oncoming Slow Factor", buf, 307, -1});
+
+        rows.push_back({"Cross Traffic Stops (Exp.)", g_cfg.cross_stop ? "ON" : "OFF", 308, -1});
+
+        std::snprintf(buf, sizeof(buf), "%d s", g_cfg.cross_stop_max_s);
+        rows.push_back({"Cross Stop Max Wait", buf, 309, -1});
+
+        rows.push_back({"Customs Shops Only Install", g_cfg.customs_only_install ? "ON" : "OFF", 311, -1});
+        rows.push_back({"Save Current Spot as Customs", "Add", 312, -1});
+        rows.push_back({"Debug Log to ViceHook.log", g_cfg.debug_log ? "ON" : "OFF", 310, -1});
+    }
+
+    return rows;
+}
+
+void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
+    // dir: 0 = Enter/A, -1 = Left, +1 = Right
+    bool configDirty = false;
+    switch (row.actionId) {
+        case 100: { // Install Native Siren
+            if (dir != 0) break;
+            if (!veh.valid()) { showBanner("Get inside a vehicle first"); break; }
+            if (g_cfg.customs_only_install && g_nearbyShop == nullptr) {
+                showBanner("Drive into a Customs mod shop (not Pay 'n' Spray)");
+                break;
+            }
+            int had = 0;
+            const char* err = nullptr;
+            int added = vmods::installNativeSiren(veh, &had, &err);
+            if (added < 0) {
+                showBanner(err ? err : "Failed to install siren");
+            } else {
+                // Leave strobeArmed false on native siren install so horn uses the pure
+                // game siren unless the user explicitly enables Roof Strobe Lights (Shift+J).
+                updateVehicleRoofStatus(veh, true);
+                if (added > 0) {
+                    showBanner("Native siren installed! Horn toggles siren");
+                } else {
+                    showBanner("Already has native siren (horn toggles it)");
+                }
+            }
+            break;
+        }
+        case 101: { // Toggle Roof Strobe Lights (manual)
+            if (!veh.valid()) { showBanner("Get inside a vehicle first"); break; }
+            VehicleSirenState& st = getVehState(veh);
+            st.strobeForceOn = !st.strobeForceOn;
+            st.strobeArmed = true;
+            if (!st.strobeForceOn) {
+                clearVehicleLightOverrides(veh);
+                audio::setState(false, g_cfg.synth_tone, g_cfg.synth_volume);
+            }
+            showBanner(st.strobeForceOn ? "Roof Strobe ON" : "Roof Strobe OFF", 1.8);
+            break;
+        }
+        case 102: { // Strobe color
+            int delta = (dir == 0) ? 1 : dir;
+            g_cfg.strobe_color = (g_cfg.strobe_color + delta + 4) % 4;
+            configDirty = true;
+            break;
+        }
+        case 103: { // Strobe pattern
+            int delta = (dir == 0) ? 1 : dir;
+            g_cfg.strobe_pattern = (g_cfg.strobe_pattern + delta + 4) % 4;
+            configDirty = true;
+            break;
+        }
+        case 104: g_cfg.strobe_headlights = !g_cfg.strobe_headlights; configDirty = true; break;
+        case 105: g_cfg.strobe_dynamic_lights = !g_cfg.strobe_dynamic_lights; configDirty = true; break;
+        case 106: {
+            float delta = (dir == 0) ? 0.05f : (0.05f * static_cast<float>(dir));
+            g_cfg.strobe_height_offset += delta;
+            g_cfg.clamp();
+            configDirty = true;
+            break;
+        }
+        case 107: g_cfg.synth_audio_fallback = !g_cfg.synth_audio_fallback; configDirty = true; break;
+        case 108: {
+            int delta = (dir == 0) ? 1 : dir;
+            g_cfg.synth_tone = (g_cfg.synth_tone + delta + 3) % 3;
+            configDirty = true;
+            break;
+        }
+        case 109: { // Remove Siren & Roof Lightbar
+            if (dir != 0) break;
+            if (!veh.valid()) { showBanner("Get inside a vehicle first"); break; }
+            VehicleSirenState& st = getVehState(veh);
+            st.strobeForceOn = false;
+            st.strobeArmed = false;
+            clearVehicleLightOverrides(veh);
+            audio::setState(false, g_cfg.synth_tone, g_cfg.synth_volume);
+            const char* err = nullptr;
+            vmods::removeNativeSiren(veh, st.fittedRoofHashes, &err);
+            st.fittedRoofHashes.clear();
+            updateVehicleRoofStatus(veh, true);
+            showBanner(err ? err : "Siren & roof lightbar removed");
+            break;
+        }
+        case 300:
+            g_cfg.yield_enabled = !g_cfg.yield_enabled;
+            if (!g_cfg.yield_enabled) yield::releaseAll(g_cfg);
+            configDirty = true;
+            break;
+        case 301: g_cfg.yield_hud = !g_cfg.yield_hud; configDirty = true; break;
+        case 302:
+            g_cfg.range_time_s += (dir == 0 ? 0.5f : 0.5f * dir);
+            g_cfg.clamp(); configDirty = true;
+            break;
+        case 303:
+            g_cfg.side_shift_m += (dir == 0 ? 0.25f : 0.25f * dir);
+            g_cfg.clamp(); configDirty = true;
+            break;
+        case 304: g_cfg.always_right = !g_cfg.always_right; configDirty = true; break;
+        case 305:
+            g_cfg.slow_factor += (dir == 0 ? 0.05f : 0.05f * dir);
+            g_cfg.clamp(); configDirty = true;
+            break;
+        case 306: g_cfg.oncoming = !g_cfg.oncoming; configDirty = true; break;
+        case 307:
+            g_cfg.oncoming_slow_factor += (dir == 0 ? 0.05f : 0.05f * dir);
+            g_cfg.clamp(); configDirty = true;
+            break;
+        case 308: g_cfg.cross_stop = !g_cfg.cross_stop; configDirty = true; break;
+        case 309:
+            g_cfg.cross_stop_max_s += (dir == 0 ? 1 : dir);
+            g_cfg.clamp(); configDirty = true;
+            break;
+        case 310: g_cfg.debug_log = !g_cfg.debug_log; configDirty = true; break;
+        case 311: g_cfg.customs_only_install = !g_cfg.customs_only_install; configDirty = true; break;
+        case 312: {
+            if (dir != 0) break;
+            if (!veh.valid()) { showBanner("Get inside a vehicle first"); break; }
+            addCurrentSpotAsExtraShop(veh);
+            g_nearbyShop = findNearbyModShop(veh);
+            showBanner("Saved current spot as a Customs mod shop!");
+            break;
+        }
+        default:
+            if (row.barIdx >= 0 && dir == 0) {
+                if (!veh.valid()) { showBanner("Get inside a vehicle first"); break; }
+                if (g_cfg.customs_only_install && g_nearbyShop == nullptr) {
+                    showBanner("Drive into a Customs mod shop (not Pay 'n' Spray)");
+                    break;
+                }
+                const auto& bars = vmods::discoverRoofLightbars();
+                if (row.barIdx < static_cast<int>(bars.size())) {
+                    const auto& bar = bars[static_cast<size_t>(row.barIdx)];
+                    const char* err = nullptr;
+                    bool barOk = vmods::installRoofLightbar(veh, bar.hash, bar.def, &err);
+                    int had = 0;
+                    vmods::installNativeSiren(veh, &had, nullptr);
+                    VehicleSirenState& st = getVehState(veh);
+                    if (barOk) {
+                        bool exists = false;
+                        for (uint32_t fh : st.fittedRoofHashes) if (fh == bar.hash) exists = true;
+                        if (!exists) st.fittedRoofHashes.push_back(bar.hash);
+                        if (bar.is_amber) {
+                            g_cfg.strobe_color = static_cast<int>(StrobeColor::Amber);
+                            configDirty = true;
+                        }
+                        showBanner(std::string("Fitted ") + bar.label + " + Siren (Horn/Shift+J)");
+                    } else {
+                        showBanner(err ? err : "Roofbar refused; native siren fitted");
+                    }
+                    updateVehicleRoofStatus(veh, true);
+                }
+            }
+            break;
+    }
+
+    if (configDirty) {
+        saveConfig(g_cfg, g_iniPath);
+    }
+}
+
+void drawMenu(const Vehicle& veh, const std::vector<MenuRow>& rows) {
+    if (!g_vh.drawRect || !g_vh.drawText) return;
+
+    const float x = 0.025f;
+    const float y = 0.085f;
+    const float w = 0.275f;
+    const float rowH = 0.029f;
+    const float headerH = 0.072f;
+    const float tabH = 0.030f;
+    const float footerH = 0.044f;
+    // Viewport window so long roof-lightbar lists never overflow off-screen
+    constexpr int kMaxVisible = 14;
+    const int totalRows = static_cast<int>(rows.size());
+    const int visCount = totalRows < kMaxVisible ? totalRows : kMaxVisible;
+    int startIdx = 0;
+    if (totalRows > kMaxVisible) {
+        startIdx = g_menuSel - (kMaxVisible / 2);
+        if (startIdx < 0) startIdx = 0;
+        if (startIdx > totalRows - kMaxVisible) startIdx = totalRows - kMaxVisible;
+    }
+    const float totalH = headerH + tabH + static_cast<float>(visCount) * rowH + footerH;
+
+    // Outer drop panel (high opacity so it reads clearly over bright skies/lighting)
+    g_vh.drawRect(x - 0.002f, y - 0.002f, w + 0.004f, totalH + 0.004f, 0x080D1AF0u);
+    // Accent bar (Police Red/Blue split)
+    g_vh.drawRect(x, y, w * 0.5f, 0.005f, 0xE62828FFu);
+    g_vh.drawRect(x + w * 0.5f, y, w * 0.5f, 0.005f, 0x1E6BFFFFu);
+    // Header
+    g_vh.drawRect(x, y + 0.005f, w, headerH - 0.005f, 0x0D1528F5u);
+    g_vh.drawText("MOD SHOP  -  ROOF SIRENS", x + 0.012f, y + 0.014f, 0.022f, 0xFFFFFFFFu, 0);
+
+    char sub[128];
+    if (veh.valid()) {
+        std::snprintf(sub, sizeof(sub), "Native Siren: %s  |  Roof: %s%s",
+                      g_cachedHasNativeSiren ? "YES" : "NO",
+                      g_cachedHasRoof ? "YES" : "OPEN",
+                      g_nearbyShop ? "  |  IN SHOP" : "");
+    } else {
+        std::snprintf(sub, sizeof(sub), "Not in a vehicle (get in a car to customize)");
+    }
+    g_vh.drawText(sub, x + 0.012f, y + 0.044f, 0.0135f, 0x9FB7E0FFu, 0);
+
+    // Tabs
+    const float ty = y + headerH;
+    g_vh.drawRect(x, ty, w * 0.5f, tabH, g_menuTab == 0 ? 0x1E4BA8F0u : 0x0C1322E0u);
+    g_vh.drawRect(x + w * 0.5f, ty, w * 0.5f, tabH, g_menuTab == 1 ? 0x1E4BA8F0u : 0x0C1322E0u);
+    g_vh.drawText("Roof Sirens", x + w * 0.25f, ty + 0.007f, 0.015f,
+                  g_menuTab == 0 ? 0xFFFFFFFFu : 0x9BB0D4FFu, 1);
+    g_vh.drawText("Yield / Shops", x + w * 0.75f, ty + 0.007f, 0.015f,
+                  g_menuTab == 1 ? 0xFFFFFFFFu : 0x9BB0D4FFu, 1);
+
+    // Rows
+    float ry = ty + tabH;
+    for (int vi = 0; vi < visCount; ++vi) {
+        const size_t i = static_cast<size_t>(startIdx + vi);
+        const bool sel = (static_cast<int>(i) == g_menuSel);
+        const uint32_t bg = sel ? 0x2659C2F5u : ((vi % 2 == 0) ? 0x0B1222F0u : 0x10182CF0u);
+        g_vh.drawRect(x, ry, w, rowH, bg);
+        if (sel) {
+            g_vh.drawRect(x, ry, 0.0035f, rowH, 0xFFD24AFFu);
+        }
+        g_vh.drawText(rows[i].label.c_str(), x + 0.011f, ry + 0.006f, 0.0145f,
+                      sel ? 0xFFFFFFFFu : 0xDCE6F7FFu, 0);
+        g_vh.drawText(rows[i].value.c_str(), x + w - 0.010f, ry + 0.006f, 0.0145f,
+                      sel ? 0xFFE385FFu : 0x7FB3FFFFu, 2);
+        ry += rowH;
+    }
+
+    // Footer hints
+    g_vh.drawRect(x, ry, w, footerH, 0x080D1AF5u);
+    g_vh.drawText("Up/Down: Select   Left/Right: Adjust   Enter: Apply", x + 0.010f, ry + 0.007f, 0.012f, 0x8BA4CCFFu, 0);
+    g_vh.drawText("Q/Tab: Switch Tab   F8/Esc: Close   Ctrl+J: Yield", x + 0.010f, ry + 0.024f, 0.012f, 0x8BA4CCFFu, 0);
+}
+
+void drawHud(const Vehicle& veh, bool sirenActive) {
+    if (!g_vh.drawRect || !g_vh.drawText) return;
+
+    // Banner toast (drawn cleanly above the menu when open)
+    if (g_menuOpen && !g_bannerText.empty() && g_clock < g_bannerUntil) {
+        const float bx = 0.025f;
+        const float by = 0.032f;
+        const float bw = 0.275f;
+        const float bh = 0.034f;
+        g_vh.drawRect(bx, by, bw, bh, 0x0B1222F0u);
+        g_vh.drawRect(bx, by, 0.004f, bh, 0x3D8BFFFFu);
+        g_vh.drawText(g_bannerText.c_str(), bx + 0.012f, by + 0.008f, 0.0155f, 0xF5F8FFFFu, 0);
+    }
+
+    // Mod Shop proximity prompt
+    if (!g_menuOpen && g_cfg.modshop_prompt && veh.valid() && g_nearbyShop != nullptr) {
+        const float px = 0.025f;
+        const float py = 0.895f;
+        const float pw = 0.305f;
+        const float ph = 0.042f;
+        g_vh.drawRect(px, py, pw, ph, 0x0D1426E8u);
+        g_vh.drawRect(px, py, 0.004f, ph, 0xFFD24AFFu);
+        char line1[96];
+        std::snprintf(line1, sizeof(line1), "%s  -  Mod Shop", g_nearbyShop);
+        g_vh.drawText(line1, px + 0.012f, py + 0.005f, 0.0135f, 0xFFD86AFFu, 0);
+        g_vh.drawText("Press F8 (or RB+Down) for Roof Sirens & Lightbars", px + 0.012f, py + 0.023f, 0.0125f, 0xE6EEFFFFu, 0);
+    }
+
+    // SirenYield compact HUD line (hidden while menu is open so it never overlaps the menu bar)
+    if (!g_menuOpen && g_cfg.yield_hud && g_cfg.yield_enabled && sirenActive) {
+        const yield::Status ys = yield::getStatus();
+        char line[128];
+        std::snprintf(line, sizeof(line), "Siren: %d near, %d making way, %d stopped",
+                      ys.found, ys.moved, ys.halted);
+        g_vh.drawText(line, 0.025f, 0.055f, 0.0145f, 0x8CC2FFFFu, 0);
+    }
+}
+
+void processPadInput() {
+    if (!g_vh.getPadState) return;
+    VhPad pad{};
+    if (!g_vh.getPadState(&pad)) {
+        g_prevPadButtons = 0;
+        return;
+    }
+    const WORD pressed = static_cast<WORD>(pad.buttons & ~g_prevPadButtons);
+    g_prevPadButtons = pad.buttons;
+
+    // RB + D-pad Down opens/closes the Roof Siren Mod Shop menu
+    if ((pad.buttons & kPadRB) && (pressed & kPadDpadDown)) {
+        g_keyMenu.store(true, std::memory_order_relaxed);
+        return;
+    }
+    if (!g_menuOpen) return;
+
+    if (pressed & kPadDpadUp)    g_keyUp.store(true, std::memory_order_relaxed);
+    if (pressed & kPadDpadDown)  g_keyDown.store(true, std::memory_order_relaxed);
+    if (pressed & kPadDpadLeft)  g_keyLeft.store(true, std::memory_order_relaxed);
+    if (pressed & kPadDpadRight) g_keyRight.store(true, std::memory_order_relaxed);
+    if (pressed & kPadA)         g_keyEnter.store(true, std::memory_order_relaxed);
+    if (pressed & kPadB)         g_keyBack.store(true, std::memory_order_relaxed);
+    if (pressed & kPadLB)        g_keyTabPrev.store(true, std::memory_order_relaxed);
+    if (pressed & kPadRB)        g_keyTabNext.store(true, std::memory_order_relaxed);
+}
+
+void scriptMain() {
+    g_iniPath = getIniPath(g_module);
+    loadConfig(g_cfg, g_iniPath);
+    saveConfig(g_cfg, g_iniPath); // ensure default INI exists for easy editing
+    loadExtraShops();
+    yield::initGuards(g_iniPath);
+    initLightGuards();
+
+    if (g_vh.keyboardHandlerRegister) {
+        g_vh.keyboardHandlerRegister(onKeyboard);
+    }
+
+    logf("[SirenMod] loaded v1.0.2 (game=%u, supported1021=%d, F8=Roof Sirens, Ctrl+J=SirenYield, Shift+J=Strobe)",
+         g_vh.getGameVersion ? g_vh.getGameVersion() : 0u,
+         vmods::isSupportedBuild() ? 1 : 0);
+
+    g_lastTickMs = static_cast<double>(GetTickCount64());
+
+    while (!g_stopRequested.load(std::memory_order_acquire)) {
+        const double nowMs = static_cast<double>(GetTickCount64());
+        float dt = static_cast<float>((nowMs - g_lastTickMs) * 0.001);
+        g_lastTickMs = nowMs;
+        if (dt < 0.0f) dt = 0.0f;
+        if (dt > 0.25f) dt = 0.25f;
+        g_clock += dt;
+
+        processPadInput();
+
+        // Global hotkeys
+        if (g_keyMenu.exchange(false, std::memory_order_relaxed)) {
+            g_menuOpen = !g_menuOpen;
+            if (g_menuOpen) {
+                g_hasCachedSirenCheck = false;
+            }
+        }
+        if (g_keyYieldToggle.exchange(false, std::memory_order_relaxed)) {
+            g_cfg.yield_enabled = !g_cfg.yield_enabled;
+            saveConfig(g_cfg, g_iniPath);
+            if (!g_cfg.yield_enabled) yield::releaseAll(g_cfg);
+            showBanner(g_cfg.yield_enabled ? "Make Way (SirenYield) ON" : "Make Way (SirenYield) OFF", 2.0);
+        }
+
+        const Ped ped = g_vh.nativeExists(natives::PLAYER_PED_ID)
+                            ? invoke<Ped>(natives::PLAYER_PED_ID)
+                            : Ped{};
+        const Vehicle veh = (ped.valid() && g_vh.nativeExists(natives::GET_VEHICLE_PED_IS_USING))
+                                ? invoke<Vehicle>(natives::GET_VEHICLE_PED_IS_USING, ped, false)
+                                : Vehicle{};
+
+        if (g_keyStrobeToggle.exchange(false, std::memory_order_relaxed)) {
+            if (veh.valid()) {
+                VehicleSirenState& st = getVehState(veh);
+                st.strobeForceOn = !st.strobeForceOn;
+                st.strobeArmed = true;
+                if (!st.strobeForceOn) {
+                    clearVehicleLightOverrides(veh);
+                    audio::setState(false, g_cfg.synth_tone, g_cfg.synth_volume);
+                }
+                showBanner(st.strobeForceOn ? "Roof Strobe ON" : "Roof Strobe OFF", 1.8);
+            } else {
+                showBanner("Get inside a vehicle first", 1.6);
+            }
+        }
+
+        // Mod shop proximity scan (every 0.6s)
+        if (g_clock >= g_nextShopCheckAt) {
+            g_nextShopCheckAt = g_clock + 0.6;
+            g_nearbyShop = findNearbyModShop(veh);
+        }
+
+        // Determine siren active state (native siren OR manual SirenMod strobe)
+        bool nativeSirenOn = false;
+        bool nativeAudioOn = false;
+        bool manualStrobeOn = false;
+        bool strobeArmed = false;
+
+        if (veh.valid()) {
+            if (g_vh.nativeExists(natives::IS_VEHICLE_SIREN_ON)) {
+                nativeSirenOn = invoke<bool>(natives::IS_VEHICLE_SIREN_ON, veh);
+            }
+            if (g_vh.nativeExists(natives::IS_VEHICLE_SIREN_AUDIO_ON)) {
+                nativeAudioOn = invoke<bool>(natives::IS_VEHICLE_SIREN_AUDIO_ON, veh);
+            }
+            auto it = g_vehStates.find({veh.a, veh.b});
+            if (it != g_vehStates.end()) {
+                manualStrobeOn = it->second.strobeForceOn;
+                strobeArmed = it->second.strobeArmed;
+            }
+        }
+
+        const bool anySirenOn = nativeSirenOn || manualStrobeOn;
+        const bool drawStrobe = manualStrobeOn || (nativeSirenOn && strobeArmed);
+
+        // Apply 3D dynamic roof lights & wig-wag headlights
+        applyStrobeFrame(veh, dt, drawStrobe);
+
+        // Synth audio fallback ONLY when strobe is on AND game has no native siren audio playing
+        const bool wantSynth = g_cfg.synth_audio_fallback && manualStrobeOn && !nativeAudioOn && !g_menuOpen;
+        if (wantSynth) {
+            audio::start();
+        }
+        audio::setState(wantSynth, g_cfg.synth_tone, g_cfg.synth_volume);
+
+        // Integrated SirenYield (paused when parked in a mod shop or browsing the menu)
+        const bool pausedInShop = g_menuOpen ||
+                                  (veh.valid() && g_nearbyShop != nullptr &&
+                                   g_vh.nativeExists(natives::GET_ENTITY_SPEED) &&
+                                   invoke<float>(natives::GET_ENTITY_SPEED, veh) < 3.0f);
+        yield::update(dt, g_cfg, g_iniPath, anySirenOn, pausedInShop, ped, veh);
+
+        // Mod shop Roof Sirens menu
+        if (g_menuOpen) {
+            if (g_vh.blockGameInput) g_vh.blockGameInput();
+            updateVehicleRoofStatus(veh, false);
+            std::vector<MenuRow> rows = buildMenuRows(veh);
+            if (rows.empty()) g_menuSel = 0;
+            else if (g_menuSel >= static_cast<int>(rows.size())) g_menuSel = static_cast<int>(rows.size()) - 1;
+            else if (g_menuSel < 0) g_menuSel = 0;
+
+            if (g_keyUp.exchange(false, std::memory_order_relaxed) && !rows.empty()) {
+                g_menuSel = (g_menuSel - 1 + static_cast<int>(rows.size())) % static_cast<int>(rows.size());
+            }
+            if (g_keyDown.exchange(false, std::memory_order_relaxed) && !rows.empty()) {
+                g_menuSel = (g_menuSel + 1) % static_cast<int>(rows.size());
+            }
+            if (g_keyTabPrev.exchange(false, std::memory_order_relaxed)) {
+                g_menuTab = (g_menuTab + 1) % 2;
+                g_menuSel = 0;
+                rows = buildMenuRows(veh);
+            }
+            if (g_keyTabNext.exchange(false, std::memory_order_relaxed)) {
+                g_menuTab = (g_menuTab + 1) % 2;
+                g_menuSel = 0;
+                rows = buildMenuRows(veh);
+            }
+            if (g_keyBack.exchange(false, std::memory_order_relaxed)) {
+                g_menuOpen = false;
+            }
+            if (g_keyLeft.exchange(false, std::memory_order_relaxed) && !rows.empty()) {
+                handleMenuAction(rows[static_cast<size_t>(g_menuSel)], -1, veh);
+                rows = buildMenuRows(veh);
+            }
+            if (g_keyRight.exchange(false, std::memory_order_relaxed) && !rows.empty()) {
+                handleMenuAction(rows[static_cast<size_t>(g_menuSel)], +1, veh);
+                rows = buildMenuRows(veh);
+            }
+            if (g_keyEnter.exchange(false, std::memory_order_relaxed) && !rows.empty()) {
+                handleMenuAction(rows[static_cast<size_t>(g_menuSel)], 0, veh);
+                rows = buildMenuRows(veh);
+            }
+            if (g_menuOpen) {
+                drawMenu(veh, rows);
+            }
+        } else {
+            // Clear stale navigation keys when closed
+            g_keyUp.store(false, std::memory_order_relaxed);
+            g_keyDown.store(false, std::memory_order_relaxed);
+            g_keyLeft.store(false, std::memory_order_relaxed);
+            g_keyRight.store(false, std::memory_order_relaxed);
+            g_keyEnter.store(false, std::memory_order_relaxed);
+            g_keyBack.store(false, std::memory_order_relaxed);
+            g_keyTabPrev.store(false, std::memory_order_relaxed);
+            g_keyTabNext.store(false, std::memory_order_relaxed);
+        }
+
+        drawHud(veh, anySirenOn);
+
+        g_vh.scriptWait(0);
+    }
+
+    // Clean fiber shutdown
+    if (g_lastOverrideVeh.valid()) {
+        clearVehicleLightOverrides(g_lastOverrideVeh);
+    }
+    yield::releaseAll(g_cfg);
+    audio::stop();
+    if (g_vh.keyboardHandlerUnregister) {
+        g_vh.keyboardHandlerUnregister(onKeyboard);
+    }
+}
+
+}  // namespace
+}  // namespace sm
+
+BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID lpReserved) {
+    switch (reason) {
+        case DLL_PROCESS_ATTACH:
+            DisableThreadLibraryCalls(hModule);
+            sm::g_module = hModule;
+            if (sm::g_vh.load()) {
+                sm::g_stopRequested.store(false, std::memory_order_release);
+                sm::g_vh.scriptRegister(hModule, sm::scriptMain);
+            }
+            break;
+        case DLL_PROCESS_DETACH:
+            sm::g_stopRequested.store(true, std::memory_order_release);
+            if (lpReserved == nullptr) {
+                // Dynamic unload / hot reload: clean up cleanly without risking exit deadlock
+                sm::audio::stop();
+                if (sm::g_vh.keyboardHandlerUnregister) {
+                    sm::g_vh.keyboardHandlerUnregister(sm::onKeyboard);
+                }
+                if (sm::g_vh.scriptUnregister) {
+                    sm::g_vh.scriptUnregister(hModule);
+                }
+            }
+            break;
+    }
+    return TRUE;
+}

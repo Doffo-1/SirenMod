@@ -1,0 +1,9 @@
+build/
+*.obj
+*.exp
+*.lib
+*.pdb
+*.ilk
+*.exe
+*.ini
+*.log

@@ -1,0 +1,59 @@
+// SirenMod - Safe GTA VI 1.0.2.1 vehicle mod-component & siren/roof-lightbar installer.
+#pragma once
+
+#include "vh_api.h"
+
+#include <cstdint>
+#include <vector>
+
+namespace sm::vmods {
+
+struct Part {
+    uint64_t def = 0;
+    uint32_t hash = 0;
+};
+
+struct Info {
+    uint64_t entity = 0;
+    uint64_t vehicle = 0;
+    uint32_t ecs = 0;
+    uint64_t comp = 0;
+    uint64_t compC1E = 0;
+};
+
+struct RoofLightbarOption {
+    const char* label = nullptr;
+    const char* internal_name = nullptr;
+    uint32_t hash = 0;
+    uint64_t def = 0;
+    bool is_amber = false;
+    bool available = false;
+};
+
+// The 4 verified core GTA VI 1.0.2.1 emergency siren mod-item hashes.
+// Fitting these via addPart gives any vehicle or bike a real native horn-toggled siren.
+constexpr uint32_t kSirenParts[4] = {0x4FD248B1u, 0xE98F6CA0u, 0xECEABCD5u, 0x8B99F1D5u};
+
+bool isSupportedBuild();
+bool inspect(const Vehicle& veh, Info* out);
+bool readParts(const Info& info, std::vector<Part>* out);
+bool hasNativeSirenParts(const std::vector<Part>& parts, int* countOut = nullptr);
+bool hasNativeSiren(const Vehicle& veh, int* countOut = nullptr);
+
+// Installs the 4 native siren parts on ANY vehicle (uses catalog first, memory scan fallback).
+// Returns number of parts newly added (0..4), or -1 on error. Sets *alreadyHad to count already fitted.
+int installNativeSiren(const Vehicle& veh, int* alreadyHad, const char** errOut);
+
+// Removes the 4 native siren parts (and any known roofbar part fitted via SirenMod).
+int removeNativeSiren(const Vehicle& veh, const std::vector<uint32_t>& extraHashes, const char** errOut);
+
+// Discovers real roof lightbar & beacon mod items present in g_ModItemCatalog.
+const std::vector<RoofLightbarOption>& discoverRoofLightbars();
+
+// Installs a specific roof lightbar / beacon mod item onto the vehicle (bypasses kit check).
+bool installRoofLightbar(const Vehicle& veh, uint32_t hash, uint64_t def, const char** errOut);
+
+// Removes a specific mod item hash from the vehicle.
+bool removeModItem(const Vehicle& veh, uint32_t hash);
+
+}  // namespace sm::vmods
