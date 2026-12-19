@@ -454,18 +454,67 @@ int removeNativeSiren(const Vehicle& veh, const std::vector<uint32_t>& extraHash
         if (errOut) *errOut = "Invalid vehicle";
         return -1;
     }
-    int removed = 0;
     if (g_vh.nativeExists(natives::SET_VEHICLE_SIREN)) {
         invoke<void>(natives::SET_VEHICLE_SIREN, veh, false);
     }
+    if (g_vh.nativeExists(natives::SET_VEHICLE_HAS_MUTED_SIRENS)) {
+        invoke<void>(natives::SET_VEHICLE_HAS_MUTED_SIRENS, veh, false);
+    }
+    if (g_vh.nativeExists(natives::SET_VEHICLE_EMERGENCY_SIREN_STATE)) {
+        invoke<void>(natives::SET_VEHICLE_EMERGENCY_SIREN_STATE, veh, 0, 0, 0);
+    }
+
+    int calls = 0;
+    const bool hasSlotNative = g_vh.nativeExists(natives::GET_VEHICLE_MOD_ITEM_SLOT);
     for (uint32_t h : kSirenParts) {
-        if (removeModItem(veh, h)) ++removed;
+        if (removeModItem(veh, h)) ++calls;
+        if (hasSlotNative) {
+            const uint32_t slot = invoke<uint32_t>(natives::GET_VEHICLE_MOD_ITEM_SLOT, h);
+            if (slot != 0 && slot != 0xFFFFFFFFu && slot != h) {
+                logf("[SirenMod] vmods: removing siren slot 0x%08X (for part 0x%08X)", slot, h);
+                if (removeModItem(veh, slot)) ++calls;
+            }
+        }
     }
+    // Also remove known siren/roofbar slot hashes if any remain
+    removeModItem(veh, joaat("siren"));
+    removeModItem(veh, joaat("lights_roof"));
     for (uint32_t h : extraHashes) {
-        if (removeModItem(veh, h)) ++removed;
+        if (removeModItem(veh, h)) ++calls;
+        if (hasSlotNative) {
+            const uint32_t slot = invoke<uint32_t>(natives::GET_VEHICLE_MOD_ITEM_SLOT, h);
+            if (slot != 0 && slot != 0xFFFFFFFFu && slot != h) {
+                removeModItem(veh, slot);
+            }
+        }
     }
-    logf("[SirenMod] vmods: requested removal of %d siren/roofbar item(s)", removed);
-    return removed;
+
+    int remaining = 0;
+    hasNativeSiren(veh, &remaining);
+    logf("[SirenMod] vmods: removeNativeSiren (%d calls), %d of 4 siren part(s) still present immediately",
+         calls, remaining);
+    return remaining;
+}
+
+int restoreMissingParts(const Vehicle& veh, const std::vector<Part>& snapshot) {
+    if (snapshot.empty() || !checkBuild() || !veh.valid()) return 0;
+    Info info{};
+    std::vector<Part> now;
+    if (!inspect(veh, &info) || !info.compC1E || !readParts(info, &now)) return 0;
+
+    int restored = 0;
+    for (const auto& orig : snapshot) {
+        bool isSiren = false;
+        for (uint32_t sh : kSirenParts) if (orig.hash == sh) isSiren = true;
+        if (isSiren) continue;
+        bool present = false;
+        for (const auto& cur : now) if (cur.hash == orig.hash) { present = true; break; }
+        if (!present && orig.def && callAddPart(info, orig.def)) {
+            ++restored;
+            logf("[SirenMod] vmods: restored missing original part 0x%08X (e.g. hood/body)", orig.hash);
+        }
+    }
+    return restored;
 }
 
 const std::vector<RoofLightbarOption>& discoverRoofLightbars() {

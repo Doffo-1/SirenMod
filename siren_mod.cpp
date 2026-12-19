@@ -150,6 +150,7 @@ struct VehicleSirenState {
     bool stealthApplied = false;   // vehicle marked owned/not-stolen/no-wanted-influence
     Object attachedBarObj{};       // roof-mounted lightbar prop spawned via ViceHook spawnObject
     int attachedBarIdx = -1;
+    std::vector<vmods::Part> originalParts; // snapshot before install so hood/body panels can always be restored
     std::vector<uint32_t> fittedRoofHashes;
     bool lightsCurrentlyOverridden = false;
 };
@@ -275,6 +276,8 @@ double g_nextRadioCheckAt = 0.0;
 bool g_lastRadioDuckApplied = false;
 bool g_policeIgnoreApplied = false;
 Ped g_lastIgnoredPed{};
+Vehicle g_verifyRemoveVeh{};
+double g_verifyRemoveAt = 0.0;
 
 void showBanner(const std::string& text, double seconds = 2.4) {
     g_bannerText = text;
@@ -855,6 +858,11 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
                 showBanner("Drive into a Customs mod shop (not Pay 'n' Spray)");
                 break;
             }
+            VehicleSirenState& st = getVehState(veh);
+            if (st.originalParts.empty()) {
+                vmods::Info preInfo{};
+                if (vmods::inspect(veh, &preInfo)) vmods::readParts(preInfo, &st.originalParts);
+            }
             int had = 0;
             const char* err = nullptr;
             int added = vmods::installNativeSiren(veh, &had, &err);
@@ -862,7 +870,8 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
                 showBanner(err ? err : "Failed to install siren");
                 break;
             }
-            VehicleSirenState& st = getVehState(veh);
+            removeLegacyModSlotRoofBars(veh, st);
+            vmods::restoreMissingParts(veh, st.originalParts); // never let hood/body disappear
             st.strobeArmed = true;              // visual 3D roof lights follow horn siren
             st.previewUntil = g_clock + 2.8;    // immediate visual flash preview in Customs shop
             const char* barErr = nullptr;
@@ -883,6 +892,11 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
                 showBanner("Drive into a Customs mod shop (not Pay 'n' Spray)");
                 break;
             }
+            VehicleSirenState& st = getVehState(veh);
+            if (st.originalParts.empty()) {
+                vmods::Info preInfo{};
+                if (vmods::inspect(veh, &preInfo)) vmods::readParts(preInfo, &st.originalParts);
+            }
             int had = 0;
             const char* err = nullptr;
             int added = vmods::installNativeSiren(veh, &had, &err);
@@ -890,9 +904,9 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
                 showBanner(err ? err : "Failed to install siren");
                 break;
             }
-            VehicleSirenState& st = getVehState(veh);
             detachAndDeleteBar(st);
             removeLegacyModSlotRoofBars(veh, st);
+            vmods::restoreMissingParts(veh, st.originalParts);
             st.strobeArmed = true;
             st.previewUntil = g_clock + 2.5;
             if (g_cfg.keep_radio_accessible) {
@@ -989,10 +1003,21 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
             g_lastRadioDuckApplied = false;
             audio::setState(false, g_cfg.synth_tone, g_cfg.synth_volume);
             const char* err = nullptr;
-            vmods::removeNativeSiren(veh, st.fittedRoofHashes, &err);
+            const int remaining = vmods::removeNativeSiren(veh, st.fittedRoofHashes, &err);
             st.fittedRoofHashes.clear();
+            const int restored = vmods::restoreMissingParts(veh, st.originalParts);
+            st.originalParts.clear();
+            setPoliceStealth(Ped{}, veh, false);
+            g_verifyRemoveVeh = veh;
+            g_verifyRemoveAt = g_clock + 0.5;
             updateVehicleRoofStatus(veh, true);
-            showBanner(err ? err : "Siren & roof lightbar removed");
+            if (err) {
+                showBanner(err);
+            } else if (remaining == 0) {
+                showBanner(restored > 0 ? "Siren removed & body restored! Horn works again" : "Siren removed! Horn works again");
+            } else {
+                showBanner("Removal queued - restoring normal horn...");
+            }
             break;
         }
         case 300:
@@ -1069,9 +1094,14 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
                 }
                 constexpr int kBarCount = static_cast<int>(sizeof(kRoofBarModels) / sizeof(kRoofBarModels[0]));
                 if (row.barIdx < kBarCount) {
+                    VehicleSirenState& st = getVehState(veh);
+                    if (st.originalParts.empty()) {
+                        vmods::Info preInfo{};
+                        if (vmods::inspect(veh, &preInfo)) vmods::readParts(preInfo, &st.originalParts);
+                    }
                     int had = 0;
                     vmods::installNativeSiren(veh, &had, nullptr);
-                    VehicleSirenState& st = getVehState(veh);
+                    vmods::restoreMissingParts(veh, st.originalParts);
                     st.strobeArmed = true;
                     st.previewUntil = g_clock + 2.8;
                     const char* err = nullptr;
@@ -1294,7 +1324,7 @@ void scriptMain() {
         g_vh.keyboardHandlerRegister(onKeyboard);
     }
 
-    logf("[SirenMod] loaded v1.2.0 (game=%u, supported1021=%d, F8/R1+Down=Roof Sirens, Ctrl+J=SirenYield, Shift+J=Strobe)",
+    logf("[SirenMod] loaded v1.3.0 (game=%u, supported1021=%d, F8/R1+Down=Roof Sirens, Ctrl+J=SirenYield, Shift+J=Strobe)",
          g_vh.getGameVersion ? g_vh.getGameVersion() : 0u,
          vmods::isSupportedBuild() ? 1 : 0);
 
@@ -1376,6 +1406,24 @@ void scriptMain() {
 
         const bool anySirenOn = nativeSirenOn || manualStrobeOn;
         const bool drawStrobe = manualStrobeOn || previewActive || (nativeSirenOn && strobeArmed);
+
+        // Deferred verification after Remove Siren (GTA VI queues mod removals asynchronously)
+        if (g_verifyRemoveVeh.valid() && g_clock >= g_verifyRemoveAt) {
+            int rem = 0;
+            const bool stillHas = vmods::hasNativeSiren(g_verifyRemoveVeh, &rem);
+            if (stillHas || rem > 0) {
+                logf("[SirenMod] verifyRemove: %d of 4 siren part(s) still present after 0.5s; retrying slot removal", rem);
+                std::vector<uint32_t> empty;
+                vmods::removeNativeSiren(g_verifyRemoveVeh, empty, nullptr);
+                showBanner("Note: some siren parts stay until you respawn the car", 3.5);
+            } else {
+                logf("[SirenMod] verifyRemove: all 4 siren parts confirmed removed (horn restored)");
+                showBanner("Siren fully removed — normal horn restored!", 2.2);
+            }
+            updateVehicleRoofStatus(g_verifyRemoveVeh, true);
+            g_verifyRemoveVeh = Vehicle{};
+            g_verifyRemoveAt = 0.0;
+        }
 
         // Refresh cached native-siren status when switching vehicles so police stealth
         // follows whichever car the player is actually driving.

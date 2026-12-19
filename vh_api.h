@@ -222,6 +222,7 @@ namespace natives {
     constexpr uint64_t ADD_MOD_ITEM_TO_VEHICLE            = 0xF8D9720AB9633C40ull; // h,u32,b -> void
     constexpr uint64_t REMOVE_MOD_ITEM_FROM_VEHICLE       = 0xBAF45734DD937C4Eull; // h,u32 -> void
     constexpr uint64_t IS_MOD_INSTALLED_ON_VEHICLE        = 0x2A3EF9B7C56C783Aull; // h,u32 -> b
+    constexpr uint64_t GET_VEHICLE_MOD_ITEM_SLOT          = 0xAC7E989CA0303B7Aull; // u32 -> u32
 
     // Audio / Radio (verified GTA VI 1.0.2.1)
     constexpr uint64_t GET_LOCAL_PLAYER_RADIO_IS_ON       = 0x5B3F2FC4B516FABCull; // -> b

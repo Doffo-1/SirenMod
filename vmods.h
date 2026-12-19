@@ -44,8 +44,12 @@ bool hasNativeSiren(const Vehicle& veh, int* countOut = nullptr);
 // Returns number of parts newly added (0..4), or -1 on error. Sets *alreadyHad to count already fitted.
 int installNativeSiren(const Vehicle& veh, int* alreadyHad, const char** errOut);
 
-// Removes the 4 native siren parts (and any known roofbar part fitted via SirenMod).
+// Removes the 4 native siren parts (plus slot hashes & any known roofbar hash).
+// Returns count of remaining native siren parts (0 = fully removed), or -1 on error.
 int removeNativeSiren(const Vehicle& veh, const std::vector<uint32_t>& extraHashes, const char** errOut);
+
+// Restores any original vehicle parts (e.g. hood/bonnet) that disappeared after a mod change.
+int restoreMissingParts(const Vehicle& veh, const std::vector<Part>& snapshot);
 
 // Discovers real roof lightbar & beacon mod items present in g_ModItemCatalog.
 const std::vector<RoofLightbarOption>& discoverRoofLightbars();

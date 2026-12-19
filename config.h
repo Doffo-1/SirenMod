@@ -62,9 +62,10 @@ struct Config {
     bool ignore_cops_in_siren_car = true; // Stop cops chasing you just for driving a siren-modded car
 
     // Audio fallback & radio music ducking
-    bool synth_audio_fallback = true;
+    // Default OFF so the real GTA VI police-car siren always plays (never replaced by synth).
+    bool synth_audio_fallback = false;
     bool keep_radio_accessible = true; // Keep car radio available/on when siren is installed/active
-    bool duck_siren_for_music = true;  // Quiet siren while radio music is playing so music stays clear
+    bool duck_siren_for_music = false; // Optional: mute native siren & play quiet synth while music plays
     int synth_tone = static_cast<int>(SynthTone::Wail);
     float synth_volume = 0.22f;        // Normal synth siren volume (0.0 .. 0.8)
     float synth_music_volume = 0.06f;  // Quiet ducked siren volume while music is playing (0.0 = silent)
@@ -76,7 +77,7 @@ struct Config {
 
     // Integrated SirenYield (Make Way) settings
     bool yield_enabled = true;
-    bool yield_hud = true;
+    bool yield_hud = false;            // Off by default so no debug text shows on screen while driving
     float scan_interval_s = 0.45f;
     float range_time_s = 3.0f;
     float range_min_m = 25.0f;
