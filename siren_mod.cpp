@@ -10,6 +10,7 @@
 #include "config.h"
 #include "dualsense_hid.h"
 #include "input_block.h"
+#include "menu_window.h"
 #include "siren_audio.h"
 #include "siren_yield.h"
 #include "vh_api.h"
@@ -282,9 +283,8 @@ double g_verifyRemoveAt = 0.0;
 void showBanner(const std::string& text, double seconds = 2.4) {
     g_bannerText = text;
     g_bannerUntil = g_clock + seconds;
-    // Use ViceHook's single toast when menu is closed; draw our top-left banner when open
-    // to avoid showing duplicate notifications simultaneously.
-    if (!g_menuOpen && g_vh.showNotification) {
+    // Avoid triggering ViceHook's fullscreen layered overlay when native popup mode is on.
+    if (!g_cfg.use_native_popup && !g_menuOpen && g_vh.showNotification) {
         g_vh.showNotification(text.c_str());
     }
 }
@@ -760,7 +760,7 @@ std::vector<MenuRow> buildMenuRows(const Vehicle& veh) {
     if (g_menuTab == 0) {
         // Tab 0: Roof Customisation -> Sirens & Lightbars
         rows.push_back({
-            "Install Siren + Roof Lightbar",
+            "Install Siren + 3D Roof Strobes",
             g_cachedHasNativeSiren ? "INSTALLED" : "Install",
             100, -1
         });
@@ -770,25 +770,28 @@ std::vector<MenuRow> buildMenuRows(const Vehicle& veh) {
             110, -1
         });
 
-        constexpr int kBarCount = static_cast<int>(sizeof(kRoofBarModels) / sizeof(kRoofBarModels[0]));
-        for (int i = 0; i < kBarCount; ++i) {
-            const bool fitted = (st && st->attachedBarIdx == i && st->attachedBarObj.valid());
+        const auto& bars = vmods::discoverRoofLightbars();
+        for (size_t i = 0; i < bars.size(); ++i) {
+            bool fitted = false;
+            if (st) {
+                for (uint32_t fh : st->fittedRoofHashes) {
+                    if (fh == bars[i].hash) { fitted = true; break; }
+                }
+            }
             rows.push_back({
-                std::string("Roof Mount: ") + kRoofBarModels[i].label,
-                fitted ? "ON ROOF" : (kRoofBarModels[i].isAmber ? "Amber" : "Mount"),
-                200 + i, i
+                std::string("Police Slot: ") + bars[i].label,
+                fitted ? "FITTED" : "Police Only",
+                200 + static_cast<int>(i), static_cast<int>(i)
             });
         }
 
         char buf[32];
         std::snprintf(buf, sizeof(buf), "%+.2f m", g_cfg.bar_offset_z);
-        rows.push_back({"Bar Height (Z)", buf, 111, -1});
+        rows.push_back({"Roof Light Height (Z)", buf, 111, -1});
         std::snprintf(buf, sizeof(buf), "%+.2f m", g_cfg.bar_offset_y);
-        rows.push_back({"Bar Fwd / Back (Y)", buf, 112, -1});
+        rows.push_back({"Roof Light Fwd / Back (Y)", buf, 112, -1});
         std::snprintf(buf, sizeof(buf), "%+.2f m", g_cfg.bar_offset_x);
-        rows.push_back({"Bar Left / Right (X)", buf, 113, -1});
-        std::snprintf(buf, sizeof(buf), "%d deg", g_cfg.bar_yaw_deg);
-        rows.push_back({"Bar Rotate (Yaw)", buf, 114, -1});
+        rows.push_back({"Roof Light Left / Right (X)", buf, 113, -1});
 
         const bool strobeOn = st && st->strobeForceOn;
         rows.push_back({"Roof Strobe Lights (Any Vehicle)", strobeOn ? "ON" : "OFF", 101, -1});
@@ -851,7 +854,7 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
     // dir: 0 = Enter/A, -1 = Left, +1 = Right
     bool configDirty = false;
     switch (row.actionId) {
-        case 100: { // Install Siren + Roof-Mounted Lightbar (spawns on top of roof, NOT inside door!)
+        case 100: { // Install Siren + 3D Roof Strobes (instant, zero door clip, zero missing hood, zero freeze!)
             if (dir != 0) break;
             if (!veh.valid()) { showBanner("Get inside a vehicle first"); break; }
             if (g_cfg.customs_only_install && g_nearbyShop == nullptr) {
@@ -870,19 +873,16 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
                 showBanner(err ? err : "Failed to install siren");
                 break;
             }
+            detachAndDeleteBar(st);
             removeLegacyModSlotRoofBars(veh, st);
-            vmods::restoreMissingParts(veh, st.originalParts); // never let hood/body disappear
+            vmods::restoreMissingParts(veh, st.originalParts);
             st.strobeArmed = true;              // visual 3D roof lights follow horn siren
             st.previewUntil = g_clock + 2.8;    // immediate visual flash preview in Customs shop
-            const char* barErr = nullptr;
-            const bool barMounted = spawnAndAttachRoofBar(veh, st, 0, &barErr);
             if (g_cfg.keep_radio_accessible) {
                 enableVehicleRadio(veh);
             }
             updateVehicleRoofStatus(veh, true);
-            showBanner(barMounted
-                ? "Siren + Roof Bar mounted! Adjust Height/Fwd if needed"
-                : "Siren + Roof Strobes ready! Horn toggles siren");
+            showBanner("Siren + 3D Roof Strobes ready! Press Horn");
             break;
         }
         case 110: { // Install Unmarked Siren (No physical bar mesh, removes old clipped door bar!)
@@ -1092,8 +1092,9 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
                     showBanner("Drive into a Customs mod shop (not Pay 'n' Spray)");
                     break;
                 }
-                constexpr int kBarCount = static_cast<int>(sizeof(kRoofBarModels) / sizeof(kRoofBarModels[0]));
-                if (row.barIdx < kBarCount) {
+                const auto& bars = vmods::discoverRoofLightbars();
+                if (row.barIdx < static_cast<int>(bars.size())) {
+                    const auto& bar = bars[static_cast<size_t>(row.barIdx)];
                     VehicleSirenState& st = getVehState(veh);
                     if (st.originalParts.empty()) {
                         vmods::Info preInfo{};
@@ -1101,22 +1102,21 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
                     }
                     int had = 0;
                     vmods::installNativeSiren(veh, &had, nullptr);
+                    const char* err = nullptr;
+                    const bool barOk = vmods::installRoofLightbar(veh, bar.hash, bar.def, &err);
                     vmods::restoreMissingParts(veh, st.originalParts);
                     st.strobeArmed = true;
                     st.previewUntil = g_clock + 2.8;
-                    const char* err = nullptr;
-                    const bool barOk = spawnAndAttachRoofBar(veh, st, row.barIdx, &err);
                     if (g_cfg.keep_radio_accessible) {
                         enableVehicleRadio(veh);
                     }
                     if (barOk) {
-                        if (kRoofBarModels[row.barIdx].isAmber) {
-                            g_cfg.strobe_color = static_cast<int>(StrobeColor::Amber);
-                            configDirty = true;
-                        }
-                        showBanner(std::string("Mounted ") + kRoofBarModels[row.barIdx].label + " on roof!");
+                        bool exists = false;
+                        for (uint32_t fh : st.fittedRoofHashes) if (fh == bar.hash) exists = true;
+                        if (!exists) st.fittedRoofHashes.push_back(bar.hash);
+                        showBanner(std::string("Fitted ") + bar.label + " (police slot)");
                     } else {
-                        showBanner(err ? err : "Bar spawn failed; siren + strobes ready");
+                        showBanner(err ? err : "Roofbar refused; siren + strobes ready");
                     }
                     updateVehicleRoofStatus(veh, true);
                 }
@@ -1130,16 +1130,17 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
 }
 
 void drawMenu(const Vehicle& veh, const std::vector<MenuRow>& rows) {
-    if (!g_vh.drawRect || !g_vh.drawText) return;
+    char sub[128];
+    if (veh.valid()) {
+        std::snprintf(sub, sizeof(sub), "Native Siren: %s  |  Roof: %s%s",
+                      g_cachedHasNativeSiren ? "YES" : "NO",
+                      g_cachedHasRoof ? "YES" : "OPEN",
+                      g_nearbyShop ? "  |  IN SHOP" : "");
+    } else {
+        std::snprintf(sub, sizeof(sub), "Not in a vehicle (get in a car to customize)");
+    }
 
-    const float x = 0.025f;
-    const float y = 0.085f;
-    const float w = 0.275f;
-    const float rowH = 0.029f;
-    const float headerH = 0.072f;
-    const float tabH = 0.030f;
-    const float footerH = 0.044f;
-    // Viewport window so long roof-lightbar lists never overflow off-screen
+    // Viewport window so long lists never overflow off-screen
     constexpr int kMaxVisible = 14;
     const int totalRows = static_cast<int>(rows.size());
     const int visCount = totalRows < kMaxVisible ? totalRows : kMaxVisible;
@@ -1149,6 +1150,38 @@ void drawMenu(const Vehicle& veh, const std::vector<MenuRow>& rows) {
         if (startIdx < 0) startIdx = 0;
         if (startIdx > totalRows - kMaxVisible) startIdx = totalRows - kMaxVisible;
     }
+
+    if (g_cfg.use_native_popup) {
+        popup::FrameData fd{};
+        fd.title = "MOD SHOP  -  ROOF SIRENS";
+        fd.subtitle = sub;
+        fd.activeTab = g_menuTab;
+        fd.tab0Label = "Roof Sirens";
+        fd.tab1Label = "Yield / Shops";
+        fd.rows.reserve(static_cast<size_t>(visCount));
+        for (int vi = 0; vi < visCount; ++vi) {
+            const size_t i = static_cast<size_t>(startIdx + vi);
+            fd.rows.push_back({rows[i].label, rows[i].value, static_cast<int>(i) == g_menuSel});
+        }
+        if (!g_bannerText.empty() && g_clock < g_bannerUntil) {
+            fd.toast = g_bannerText;
+        }
+        fd.footer1 = "Arrows/D-pad/Stick: Select   L/R: Adjust   Enter/X/A: Apply";
+        fd.footer2 = "Q/Tab/L1/R1: Tab   F8/Esc/O/B: Close   Ctrl+J: Yield";
+        popup::show(fd);
+        return;
+    }
+
+    popup::hide();
+    if (!g_vh.drawRect || !g_vh.drawText) return;
+
+    const float x = 0.025f;
+    const float y = 0.085f;
+    const float w = 0.275f;
+    const float rowH = 0.029f;
+    const float headerH = 0.072f;
+    const float tabH = 0.030f;
+    const float footerH = 0.044f;
     const float totalH = headerH + tabH + static_cast<float>(visCount) * rowH + footerH;
 
     // Outer drop panel (high opacity so it reads clearly over bright skies/lighting)
@@ -1159,16 +1192,6 @@ void drawMenu(const Vehicle& veh, const std::vector<MenuRow>& rows) {
     // Header
     g_vh.drawRect(x, y + 0.005f, w, headerH - 0.005f, 0x0D1528F5u);
     g_vh.drawText("MOD SHOP  -  ROOF SIRENS", x + 0.012f, y + 0.014f, 0.022f, 0xFFFFFFFFu, 0);
-
-    char sub[128];
-    if (veh.valid()) {
-        std::snprintf(sub, sizeof(sub), "Native Siren: %s  |  Roof: %s%s",
-                      g_cachedHasNativeSiren ? "YES" : "NO",
-                      g_cachedHasRoof ? "YES" : "OPEN",
-                      g_nearbyShop ? "  |  IN SHOP" : "");
-    } else {
-        std::snprintf(sub, sizeof(sub), "Not in a vehicle (get in a car to customize)");
-    }
     g_vh.drawText(sub, x + 0.012f, y + 0.044f, 0.0135f, 0x9FB7E0FFu, 0);
 
     // Tabs
@@ -1204,6 +1227,9 @@ void drawMenu(const Vehicle& veh, const std::vector<MenuRow>& rows) {
 }
 
 void drawHud(const Vehicle& veh, bool sirenActive) {
+    // When native popup menu mode is active, avoid calling ViceHook's fullscreen
+    // layered overlay unless the user explicitly enabled ShowHud.
+    if (g_cfg.use_native_popup && !g_cfg.yield_hud) return;
     if (!g_vh.drawRect || !g_vh.drawText) return;
 
     // Banner toast (drawn cleanly above the menu when open)
@@ -1324,9 +1350,10 @@ void scriptMain() {
         g_vh.keyboardHandlerRegister(onKeyboard);
     }
 
-    logf("[SirenMod] loaded v1.3.0 (game=%u, supported1021=%d, F8/R1+Down=Roof Sirens, Ctrl+J=SirenYield, Shift+J=Strobe)",
+    logf("[SirenMod] loaded v1.3.1 (game=%u, supported1021=%d, F8/R1+Down=Roof Sirens, Ctrl+J=SirenYield, Shift+J=Strobe, popup=%d)",
          g_vh.getGameVersion ? g_vh.getGameVersion() : 0u,
-         vmods::isSupportedBuild() ? 1 : 0);
+         vmods::isSupportedBuild() ? 1 : 0,
+         g_cfg.use_native_popup ? 1 : 0);
 
     g_lastTickMs = static_cast<double>(GetTickCount64());
 
@@ -1555,6 +1582,7 @@ void scriptMain() {
                 drawMenu(veh, rows);
             }
         } else {
+            popup::hide();
             // Clear stale navigation keys when closed
             g_keyUp.store(false, std::memory_order_relaxed);
             g_keyDown.store(false, std::memory_order_relaxed);
@@ -1583,6 +1611,7 @@ void scriptMain() {
         detachAndDeleteBar(kv.second);
     }
     yield::releaseAll(g_cfg);
+    popup::destroy();
     audio::stop();
     hidpad::stop();
     input_block::remove();

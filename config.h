@@ -71,6 +71,7 @@ struct Config {
     float synth_music_volume = 0.06f;  // Quiet ducked siren volume while music is playing (0.0 = silent)
 
     // Mod Shop integration
+    bool use_native_popup = true;      // Compact Win32 popup menu (avoids ViceHook fullscreen overlay black-screen w/ FG)
     bool modshop_prompt = true;        // Show "[F8] Roof Sirens" hint at Customs mod shops only (not Pay 'n' Spray)
     bool customs_only_install = false; // If true, only allow fitting sirens/lightbars inside a Customs shop
     float modshop_radius_m = 35.0f;
@@ -249,6 +250,7 @@ inline void loadConfig(Config& cfg, const std::string& path) {
     cfg.synth_volume = ini_detail::readFloat(p, "Audio", "SynthVolume", cfg.synth_volume);
     cfg.synth_music_volume = ini_detail::readFloat(p, "Audio", "SynthMusicVolume", cfg.synth_music_volume);
 
+    cfg.use_native_popup = ini_detail::readBool(p, "UI", "UseNativePopup", cfg.use_native_popup);
     cfg.modshop_prompt = ini_detail::readBool(p, "ModShop", "ShowPrompt", cfg.modshop_prompt);
     cfg.customs_only_install = ini_detail::readBool(p, "ModShop", "CustomsOnlyInstall", cfg.customs_only_install);
     cfg.modshop_radius_m = ini_detail::readFloat(p, "ModShop", "PromptRadiusM", cfg.modshop_radius_m);
@@ -298,6 +300,7 @@ inline void saveConfig(const Config& cfg, const std::string& path) {
     ini_detail::writeFloat(p, "Audio", "SynthVolume", cfg.synth_volume);
     ini_detail::writeFloat(p, "Audio", "SynthMusicVolume", cfg.synth_music_volume);
 
+    ini_detail::writeBool(p, "UI", "UseNativePopup", cfg.use_native_popup);
     ini_detail::writeBool(p, "ModShop", "ShowPrompt", cfg.modshop_prompt);
     ini_detail::writeBool(p, "ModShop", "CustomsOnlyInstall", cfg.customs_only_install);
     ini_detail::writeFloat(p, "ModShop", "PromptRadiusM", cfg.modshop_radius_m);

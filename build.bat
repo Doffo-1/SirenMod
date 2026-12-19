@@ -4,7 +4,7 @@ call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliar
 if errorlevel 1 exit /b 1
 
 set SRCDIR=%~dp0
-set OUTDIR=%SRCDIR%dist
+set OUTDIR=%SRCDIR%..\mods
 if not exist "%OUTDIR%" mkdir "%OUTDIR%"
 if not exist "%SRCDIR%build" mkdir "%SRCDIR%build"
 
@@ -16,9 +16,10 @@ cl.exe /nologo /O2 /LD /std:c++20 /EHsc /MT /W3 /D_CRT_SECURE_NO_WARNINGS ^
   "%SRCDIR%siren_audio.cpp" ^
   "%SRCDIR%dualsense_hid.cpp" ^
   "%SRCDIR%input_block.cpp" ^
+  "%SRCDIR%menu_window.cpp" ^
   /Fe:"%OUTDIR%\SirenMod.asi" ^
   /Fo:"%SRCDIR%build\\" ^
-  /link /SUBSYSTEM:WINDOWS winmm.lib user32.lib hid.lib setupapi.lib
+  /link /SUBSYSTEM:WINDOWS winmm.lib user32.lib gdi32.lib hid.lib setupapi.lib
 
 if errorlevel 1 exit /b 1
 
