@@ -842,6 +842,7 @@ std::vector<MenuRow> buildMenuRows(const Vehicle& veh) {
         rows.push_back({"Enable Vehicle Radio Now", "Turn On", 317, -1});
         rows.push_back({"Cops Ignore This Siren Car", g_cfg.ignore_cops_in_siren_car ? "ON" : "OFF", 318, -1});
 
+        rows.push_back({"Menu Renderer", g_cfg.use_native_popup ? "Compact Popup" : "In-Game Overlay", 319, -1});
         rows.push_back({"Customs Shops Only Install", g_cfg.customs_only_install ? "ON" : "OFF", 311, -1});
         rows.push_back({"Save Current Spot as Customs", "Add", 312, -1});
         rows.push_back({"Debug Log to ViceHook.log", g_cfg.debug_log ? "ON" : "OFF", 310, -1});
@@ -1083,6 +1084,13 @@ void handleMenuAction(const MenuRow& row, int dir, const Vehicle& veh) {
             break;
         case 318:
             g_cfg.ignore_cops_in_siren_car = !g_cfg.ignore_cops_in_siren_car;
+            configDirty = true;
+            break;
+        case 319:
+            g_cfg.use_native_popup = !g_cfg.use_native_popup;
+            if (!g_cfg.use_native_popup) popup::hide();
+            logf("[SirenMod] menu: switched renderer to %s",
+                 g_cfg.use_native_popup ? "Compact Popup" : "In-Game Overlay");
             configDirty = true;
             break;
         default:
@@ -1350,7 +1358,7 @@ void scriptMain() {
         g_vh.keyboardHandlerRegister(onKeyboard);
     }
 
-    logf("[SirenMod] loaded v1.3.1 (game=%u, supported1021=%d, F8/R1+Down=Roof Sirens, Ctrl+J=SirenYield, Shift+J=Strobe, popup=%d)",
+    logf("[SirenMod] loaded v1.3.2 (game=%u, supported1021=%d, F8/R1+Down=Roof Sirens, Ctrl+J=SirenYield, Shift+J=Strobe, popup=%d)",
          g_vh.getGameVersion ? g_vh.getGameVersion() : 0u,
          vmods::isSupportedBuild() ? 1 : 0,
          g_cfg.use_native_popup ? 1 : 0);
@@ -1373,6 +1381,10 @@ void scriptMain() {
             if (g_menuOpen) {
                 g_hasCachedSirenCheck = false;
             }
+            logf("[SirenMod] menu: %s (renderer=%s, tab=%d)",
+                 g_menuOpen ? "opened" : "closed",
+                 g_cfg.use_native_popup ? "popup" : "overlay",
+                 g_menuTab);
         }
         if (g_keyYieldToggle.exchange(false, std::memory_order_relaxed)) {
             g_cfg.yield_enabled = !g_cfg.yield_enabled;
