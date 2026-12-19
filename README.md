@@ -1,4 +1,4 @@
-# SirenMod.asi — Roof Customisation Sirens & Integrated SirenYield
+# SirenMod.asi v1.1.0 — Roof Customisation Sirens & Integrated SirenYield
 
 A native x64 `.asi` mod for **GTA VI Xbox Series `1.0.2.1`** running on **VODKA** (`ViceHook 0.3.2` / newer `ViceHook` / `VISE`).
 
@@ -56,10 +56,10 @@ Additional thanks to the open-source GTA VI modding community whose docs and SDK
 
 ## Installation
 
-1. Copy `dist\SirenMod.asi` (or build it with `build.bat`) into your VODKA `mods\` folder.
-2. Remove or disable any standalone `scripts\siren-yield.luau` if you had Make Way installed separately, so SirenYield doesn't run twice.
-3. Launch the game and check `mods\ViceHook.log` for `[SirenMod] loaded v1.0.2 ...`.
-4. Settings and crash-guard states are auto-saved to `mods\SirenMod.ini`.
+Download **`dist\SirenMod-v1.1.0.zip`** (or extract it from Releases) **directly into your VODKA `mods\` folder** (so `SirenMod.asi` sits at `vodka-win64\mods\SirenMod.asi`).
+1. Remove or disable any standalone `scripts\siren-yield.luau` if you had Make Way installed separately, so SirenYield doesn't run twice.
+2. Launch the game and check `mods\ViceHook.log` for `[SirenMod] loaded v1.1.0 ...`.
+3. Settings and crash-guard states are auto-saved to `mods\SirenMod.ini`.
 
 ## Build & Self-Test
 
